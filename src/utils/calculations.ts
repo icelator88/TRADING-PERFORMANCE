@@ -838,6 +838,7 @@ export interface WeekNetRSummary {
   weekEnd: string;
   netR: number;
   tradeCount: number;
+  trades: TradeRecord[];
 }
 
 export interface WeekComparisonPair {
@@ -872,7 +873,7 @@ function addDaysToIsoDate(isoDate: string, days: number): string {
 }
 
 function buildWeeklyMap(trades: TradeRecord[]): {
-  weekMap: Map<string, { weekStart: string; weekEnd: string; mondayMs: number; netR: number; tradeCount: number; assetNetR: Record<string, number> }>;
+  weekMap: Map<string, { weekStart: string; weekEnd: string; mondayMs: number; netR: number; tradeCount: number; assetNetR: Record<string, number>; trades: TradeRecord[] }>;
   trackedAssets: string[];
 } {
   const weekMap = new Map<
@@ -884,11 +885,12 @@ function buildWeeklyMap(trades: TradeRecord[]): {
       netR: number;
       tradeCount: number;
       assetNetR: Record<string, number>;
+      trades: TradeRecord[];
     }
   >();
   const assetSet = new Set<string>();
 
-  trades.forEach((tr) => {
+  sortTradesChronologically(trades).forEach((tr) => {
     const bounds = getCalendarWeekBounds(tr.date);
     if (!bounds) return;
     const asset = tr.asset.trim().toUpperCase();
@@ -903,6 +905,7 @@ function buildWeeklyMap(trades: TradeRecord[]): {
         netR: 0,
         tradeCount: 0,
         assetNetR: {},
+        trades: [],
       };
       weekMap.set(bounds.weekStart, bucket);
     }
@@ -910,6 +913,7 @@ function buildWeeklyMap(trades: TradeRecord[]): {
     const r = Number.isFinite(tr.netR) ? tr.netR : 0;
     bucket.netR = roundTo(bucket.netR + r, 2);
     bucket.tradeCount += 1;
+    bucket.trades.push(tr);
     if (asset) {
       bucket.assetNetR[asset] = roundTo((bucket.assetNetR[asset] ?? 0) + r, 2);
     }
@@ -922,7 +926,7 @@ function buildWeeklyMap(trades: TradeRecord[]): {
 }
 
 function findMostRecentQualifyingKeyWeek(
-  weekMap: Map<string, { weekStart: string; weekEnd: string; mondayMs: number; netR: number; tradeCount: number; assetNetR: Record<string, number> }>,
+  weekMap: Map<string, { weekStart: string; weekEnd: string; mondayMs: number; netR: number; tradeCount: number; assetNetR: Record<string, number>; trades: TradeRecord[] }>,
   trackedAssets: string[],
   referenceMondayMs: number,
 ): LastKeyWeekInfo | null {
@@ -1025,12 +1029,14 @@ export function calculateLastWeeksAndLastKey(
         weekEnd,
         netR: btNetR,
         tradeCount: btWk ? btWk.tradeCount : 0,
+        trades: btWk ? btWk.trades : [],
       },
       live: {
         weekStart,
         weekEnd,
         netR: liveNetR,
         tradeCount: liveWk ? liveWk.tradeCount : 0,
+        trades: liveWk ? liveWk.trades : [],
       },
       deltaR: roundTo(liveNetR - btNetR, 2),
     };
