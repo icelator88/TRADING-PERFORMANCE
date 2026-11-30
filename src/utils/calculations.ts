@@ -849,21 +849,27 @@ export interface WeekComparisonPair {
   deltaR: number; // live.netR - backtest.netR
 }
 
-export interface LastKeyWeekInfo {
-  weekStart: string;
-  weekEnd: string;
-  totalWeekR: number;
-  assetNetR: Record<string, number>;
+export interface PropKeyStreakInfo {
+  startDate: string;
+  endDate: string;
+  week1Start: string;
+  week1End: string;
+  week2Start: string;
+  week2End: string;
+  totalR: number;
   weeksAgo: number;
+}
+
+export interface PropKeyMethodResult {
+  status: 'ACTIVE' | 'WAITING';
+  latestTwoWeekStreak: PropKeyStreakInfo | null;
+  btTrackedAssetsCount: number;
 }
 
 export interface LastWeeksLastKeyResult {
   w1: WeekComparisonPair | null;
   w2: WeekComparisonPair | null;
-  lastKeyBacktest: LastKeyWeekInfo | null;
-  lastKeyLive: LastKeyWeekInfo | null;
-  btTrackedAssetsCount: number;
-  liveTrackedAssetsCount: number;
+  propKeyMethod: PropKeyMethodResult;
 }
 
 function addDaysToIsoDate(isoDate: string, days: number): string {
@@ -873,7 +879,18 @@ function addDaysToIsoDate(isoDate: string, days: number): string {
 }
 
 function buildWeeklyMap(trades: TradeRecord[]): {
-  weekMap: Map<string, { weekStart: string; weekEnd: string; mondayMs: number; netR: number; tradeCount: number; assetNetR: Record<string, number>; trades: TradeRecord[] }>;
+  weekMap: Map<
+    string,
+    {
+      weekStart: string;
+      weekEnd: string;
+      mondayMs: number;
+      netR: number;
+      tradeCount: number;
+      assetNetR: Record<string, number>;
+      trades: TradeRecord[];
+    }
+  >;
   trackedAssets: string[];
 } {
   const weekMap = new Map<
@@ -925,45 +942,82 @@ function buildWeeklyMap(trades: TradeRecord[]): {
   };
 }
 
-function findMostRecentQualifyingKeyWeek(
-  weekMap: Map<string, { weekStart: string; weekEnd: string; mondayMs: number; netR: number; tradeCount: number; assetNetR: Record<string, number>; trades: TradeRecord[] }>,
+function computePropKeyMethod(
+  btWeekMap: Map<
+    string,
+    {
+      weekStart: string;
+      weekEnd: string;
+      mondayMs: number;
+      netR: number;
+      tradeCount: number;
+      assetNetR: Record<string, number>;
+      trades: TradeRecord[];
+    }
+  >,
   trackedAssets: string[],
-  referenceMondayMs: number,
-): LastKeyWeekInfo | null {
-  if (trackedAssets.length === 0 || weekMap.size === 0) return null;
+  w1Start: string | null,
+  w2Start: string | null,
+): PropKeyMethodResult {
+  if (trackedAssets.length === 0 || btWeekMap.size === 0) {
+    return {
+      status: 'WAITING',
+      latestTwoWeekStreak: null,
+      btTrackedAssetsCount: trackedAssets.length,
+    };
+  }
 
-  const sortedDesc = Array.from(weekMap.values()).sort(
-    (a, b) => b.mondayMs - a.mondayMs,
+  const sortedAsc = Array.from(btWeekMap.values()).sort(
+    (a, b) => a.mondayMs - b.mondayMs,
   );
 
-  for (const wk of sortedDesc) {
-    const fullAssetMap: Record<string, number> = {};
-    let allAssetsBelow = true;
+  const qualifyingWeeks = sortedAsc.filter((wk) =>
+    trackedAssets.every((asset) => roundTo(wk.assetNetR[asset] ?? 0, 2) <= -3.0),
+  );
+  const qualifyingSet = new Set(qualifyingWeeks.map((w) => w.weekStart));
 
-    for (const asset of trackedAssets) {
-      const val = roundTo(wk.assetNetR[asset] ?? 0, 2);
-      fullAssetMap[asset] = val;
-      if (val > -3.0) {
-        allAssetsBelow = false;
-      }
-    }
+  const w1Bounds = w1Start ? getCalendarWeekBounds(w1Start) : null;
+  const w1MondayMs = w1Bounds?.mondayMs ?? sortedAsc[sortedAsc.length - 1].mondayMs;
 
-    if (allAssetsBelow) {
-      const weeksAgo = Math.max(
-        0,
-        Math.round((referenceMondayMs - wk.mondayMs) / (7 * 86400000)),
-      );
-      return {
-        weekStart: wk.weekStart,
-        weekEnd: wk.weekEnd,
-        totalWeekR: wk.netR,
-        assetNetR: fullAssetMap,
-        weeksAgo,
-      };
+  let latestPair: {
+    first: (typeof sortedAsc)[number];
+    second: (typeof sortedAsc)[number];
+  } | null = null;
+
+  for (let i = 1; i < qualifyingWeeks.length; i++) {
+    const prev = qualifyingWeeks[i - 1];
+    const curr = qualifyingWeeks[i];
+    const diffDays = Math.round((curr.mondayMs - prev.mondayMs) / 86400000);
+    if (diffDays === 7) {
+      latestPair = { first: prev, second: curr };
     }
   }
 
-  return null;
+  const isTriggeredOnW1W2 = Boolean(
+    w1Start && w2Start && qualifyingSet.has(w1Start) && qualifyingSet.has(w2Start),
+  );
+
+  const latestTwoWeekStreak: PropKeyStreakInfo | null = latestPair
+    ? {
+        startDate: latestPair.first.weekStart,
+        endDate: latestPair.second.weekEnd,
+        week1Start: latestPair.first.weekStart,
+        week1End: latestPair.first.weekEnd,
+        week2Start: latestPair.second.weekStart,
+        week2End: latestPair.second.weekEnd,
+        totalR: roundTo(latestPair.first.netR + latestPair.second.netR, 2),
+        weeksAgo: Math.max(
+          0,
+          Math.round((w1MondayMs - latestPair.second.mondayMs) / (7 * 86400000)),
+        ),
+      }
+    : null;
+
+  return {
+    status: isTriggeredOnW1W2 ? 'ACTIVE' : 'WAITING',
+    latestTwoWeekStreak,
+    btTrackedAssetsCount: trackedAssets.length,
+  };
 }
 
 export function calculateLastWeeksAndLastKey(
@@ -977,7 +1031,6 @@ export function calculateLastWeeksAndLastKey(
   const liveData = buildWeeklyMap(pureLive);
 
   const todayBounds = getCalendarWeekBounds(todayIsoDate());
-  const todayMondayMs = todayBounds?.mondayMs ?? Date.now();
 
   const allWeekStarts = Array.from(
     new Set([...btData.weekMap.keys(), ...liveData.weekMap.keys()]),
@@ -989,10 +1042,6 @@ export function calculateLastWeeksAndLastKey(
     ? getCalendarWeekBounds(latestRecordedWeekStart)
     : null;
 
-  const referenceMondayMs = latestRecordedBounds
-    ? Math.max(todayMondayMs, latestRecordedBounds.mondayMs)
-    : todayMondayMs;
-
   let w1Start: string | null = null;
   let w2Start: string | null = null;
 
@@ -1001,11 +1050,9 @@ export function calculateLastWeeksAndLastKey(
       (todayBounds.mondayMs - latestRecordedBounds.mondayMs) / (7 * 86400000),
     );
     if (diffWeeksFromToday <= 2) {
-      // Recent / active dataset: anchor W-1 and W-2 to the last 2 completed Mon-Sun weeks relative to current week
       w1Start = addDaysToIsoDate(todayBounds.weekStart, -7);
       w2Start = addDaysToIsoDate(todayBounds.weekStart, -14);
     } else {
-      // Historical dataset: anchor W-1 and W-2 to the latest recorded Mon-Sun week
       w1Start = latestRecordedBounds.weekStart;
       w2Start = addDaysToIsoDate(latestRecordedBounds.weekStart, -7);
     }
@@ -1045,18 +1092,12 @@ export function calculateLastWeeksAndLastKey(
   return {
     w1: buildPair(w1Start),
     w2: buildPair(w2Start),
-    lastKeyBacktest: findMostRecentQualifyingKeyWeek(
+    propKeyMethod: computePropKeyMethod(
       btData.weekMap,
       btData.trackedAssets,
-      referenceMondayMs,
+      w1Start,
+      w2Start,
     ),
-    lastKeyLive: findMostRecentQualifyingKeyWeek(
-      liveData.weekMap,
-      liveData.trackedAssets,
-      referenceMondayMs,
-    ),
-    btTrackedAssetsCount: btData.trackedAssets.length,
-    liveTrackedAssetsCount: liveData.trackedAssets.length,
   };
 }
 
