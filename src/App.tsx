@@ -33,6 +33,7 @@ import {
   formatPeriodLabels,
   InstitutionalMetricsPanel,
 } from './components/InstitutionalMetricsPanel';
+import { LastWeeksLastKeySection } from './components/LastWeeksLastKeySection';
 import { LoginScreen } from './components/LoginScreen';
 import { NewAssetModal } from './components/NewAssetModal';
 import { PeriodDiscrepancyPanel } from './components/PeriodDiscrepancyPanel';
@@ -52,6 +53,7 @@ import {
 } from './types/trading';
 import {
   calculateAkinatorBacktestScan,
+  calculateLastWeeksAndLastKey,
   calculateMissedStats,
   calculatePerformanceStats,
   formatDisplayDate,
@@ -877,6 +879,32 @@ export function App() {
   const dashboardAkinatorScan = useMemo(
     () => calculateAkinatorBacktestScan(akinatorBacktestTrades),
     [akinatorBacktestTrades],
+  );
+
+  const activePortfolioLiveTradesForLastWeeks = useMemo(() => {
+    return liveTrades.filter((tr) => {
+      if (tr.category !== 'live') return false;
+      if (isPausaLavoroTrade(tr)) return false;
+      if (selectedSetup !== 'ALL') {
+        const targetLower = selectedSetup.trim().toLowerCase();
+        const s = (tr.setup || tr.strategy || '').trim().toLowerCase();
+        if (s !== targetLower) return false;
+      }
+      const assetKey = tr.asset.trim().toUpperCase();
+      if (portfolioFilterMode !== 'all' && !activePortfolioAssetSet.has(assetKey)) {
+        return false;
+      }
+      return true;
+    });
+  }, [liveTrades, selectedSetup, portfolioFilterMode, activePortfolioAssetSet]);
+
+  const dashboardLastWeeksAndLastKey = useMemo(
+    () =>
+      calculateLastWeeksAndLastKey(
+        akinatorBacktestTrades,
+        activePortfolioLiveTradesForLastWeeks,
+      ),
+    [akinatorBacktestTrades, activePortfolioLiveTradesForLastWeeks],
   );
 
   const dashboardBacktestStats = useMemo(
@@ -2741,6 +2769,12 @@ export function App() {
 
             {/* Prominent Dedicated Akinator Backtest-Only KPI Card at Very Top */}
             <AkinatorCard scan={dashboardAkinatorScan} t={t} />
+
+            {/* LAST WEEKS & LAST KEY */}
+            <LastWeeksLastKeySection
+              data={dashboardLastWeeksAndLastKey}
+              lang={lang}
+            />
 
             {/* Comparison KPI Strip */}
             <section className="space-y-3">

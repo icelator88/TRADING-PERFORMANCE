@@ -833,6 +833,227 @@ export function calculateAkinatorBacktestScan(backtestTrades: TradeRecord[]): Ak
   };
 }
 
+export interface WeekNetRSummary {
+  weekStart: string;
+  weekEnd: string;
+  netR: number;
+  tradeCount: number;
+}
+
+export interface WeekComparisonPair {
+  weekStart: string;
+  weekEnd: string;
+  backtest: WeekNetRSummary;
+  live: WeekNetRSummary;
+  deltaR: number; // live.netR - backtest.netR
+}
+
+export interface LastKeyWeekInfo {
+  weekStart: string;
+  weekEnd: string;
+  totalWeekR: number;
+  assetNetR: Record<string, number>;
+  weeksAgo: number;
+}
+
+export interface LastWeeksLastKeyResult {
+  w1: WeekComparisonPair | null;
+  w2: WeekComparisonPair | null;
+  lastKeyBacktest: LastKeyWeekInfo | null;
+  lastKeyLive: LastKeyWeekInfo | null;
+  btTrackedAssetsCount: number;
+  liveTrackedAssetsCount: number;
+}
+
+function addDaysToIsoDate(isoDate: string, days: number): string {
+  const dt = parseIsoDateUtc(isoDate);
+  if (!dt) return isoDate;
+  return formatUtcDateIso(new Date(dt.getTime() + days * 86400000));
+}
+
+function buildWeeklyMap(trades: TradeRecord[]): {
+  weekMap: Map<string, { weekStart: string; weekEnd: string; mondayMs: number; netR: number; tradeCount: number; assetNetR: Record<string, number> }>;
+  trackedAssets: string[];
+} {
+  const weekMap = new Map<
+    string,
+    {
+      weekStart: string;
+      weekEnd: string;
+      mondayMs: number;
+      netR: number;
+      tradeCount: number;
+      assetNetR: Record<string, number>;
+    }
+  >();
+  const assetSet = new Set<string>();
+
+  trades.forEach((tr) => {
+    const bounds = getCalendarWeekBounds(tr.date);
+    if (!bounds) return;
+    const asset = tr.asset.trim().toUpperCase();
+    if (asset) assetSet.add(asset);
+
+    let bucket = weekMap.get(bounds.weekStart);
+    if (!bucket) {
+      bucket = {
+        weekStart: bounds.weekStart,
+        weekEnd: bounds.weekEnd,
+        mondayMs: bounds.mondayMs,
+        netR: 0,
+        tradeCount: 0,
+        assetNetR: {},
+      };
+      weekMap.set(bounds.weekStart, bucket);
+    }
+
+    const r = Number.isFinite(tr.netR) ? tr.netR : 0;
+    bucket.netR = roundTo(bucket.netR + r, 2);
+    bucket.tradeCount += 1;
+    if (asset) {
+      bucket.assetNetR[asset] = roundTo((bucket.assetNetR[asset] ?? 0) + r, 2);
+    }
+  });
+
+  return {
+    weekMap,
+    trackedAssets: Array.from(assetSet).sort(),
+  };
+}
+
+function findMostRecentQualifyingKeyWeek(
+  weekMap: Map<string, { weekStart: string; weekEnd: string; mondayMs: number; netR: number; tradeCount: number; assetNetR: Record<string, number> }>,
+  trackedAssets: string[],
+  referenceMondayMs: number,
+): LastKeyWeekInfo | null {
+  if (trackedAssets.length === 0 || weekMap.size === 0) return null;
+
+  const sortedDesc = Array.from(weekMap.values()).sort(
+    (a, b) => b.mondayMs - a.mondayMs,
+  );
+
+  for (const wk of sortedDesc) {
+    const fullAssetMap: Record<string, number> = {};
+    let allAssetsBelow = true;
+
+    for (const asset of trackedAssets) {
+      const val = roundTo(wk.assetNetR[asset] ?? 0, 2);
+      fullAssetMap[asset] = val;
+      if (val > -3.0) {
+        allAssetsBelow = false;
+      }
+    }
+
+    if (allAssetsBelow) {
+      const weeksAgo = Math.max(
+        0,
+        Math.round((referenceMondayMs - wk.mondayMs) / (7 * 86400000)),
+      );
+      return {
+        weekStart: wk.weekStart,
+        weekEnd: wk.weekEnd,
+        totalWeekR: wk.netR,
+        assetNetR: fullAssetMap,
+        weeksAgo,
+      };
+    }
+  }
+
+  return null;
+}
+
+export function calculateLastWeeksAndLastKey(
+  backtestTrades: TradeRecord[],
+  liveTrades: TradeRecord[],
+): LastWeeksLastKeyResult {
+  const pureBacktest = backtestTrades.filter((t) => t.category === 'backtest');
+  const pureLive = liveTrades.filter((t) => t.category === 'live');
+
+  const btData = buildWeeklyMap(pureBacktest);
+  const liveData = buildWeeklyMap(pureLive);
+
+  const todayBounds = getCalendarWeekBounds(todayIsoDate());
+  const todayMondayMs = todayBounds?.mondayMs ?? Date.now();
+
+  const allWeekStarts = Array.from(
+    new Set([...btData.weekMap.keys(), ...liveData.weekMap.keys()]),
+  ).sort();
+
+  const latestRecordedWeekStart =
+    allWeekStarts.length > 0 ? allWeekStarts[allWeekStarts.length - 1] : null;
+  const latestRecordedBounds = latestRecordedWeekStart
+    ? getCalendarWeekBounds(latestRecordedWeekStart)
+    : null;
+
+  const referenceMondayMs = latestRecordedBounds
+    ? Math.max(todayMondayMs, latestRecordedBounds.mondayMs)
+    : todayMondayMs;
+
+  let w1Start: string | null = null;
+  let w2Start: string | null = null;
+
+  if (todayBounds && latestRecordedBounds) {
+    const diffWeeksFromToday = Math.round(
+      (todayBounds.mondayMs - latestRecordedBounds.mondayMs) / (7 * 86400000),
+    );
+    if (diffWeeksFromToday <= 2) {
+      // Recent / active dataset: anchor W-1 and W-2 to the last 2 completed Mon-Sun weeks relative to current week
+      w1Start = addDaysToIsoDate(todayBounds.weekStart, -7);
+      w2Start = addDaysToIsoDate(todayBounds.weekStart, -14);
+    } else {
+      // Historical dataset: anchor W-1 and W-2 to the latest recorded Mon-Sun week
+      w1Start = latestRecordedBounds.weekStart;
+      w2Start = addDaysToIsoDate(latestRecordedBounds.weekStart, -7);
+    }
+  } else if (todayBounds) {
+    w1Start = addDaysToIsoDate(todayBounds.weekStart, -7);
+    w2Start = addDaysToIsoDate(todayBounds.weekStart, -14);
+  }
+
+  const buildPair = (weekStart: string | null): WeekComparisonPair | null => {
+    if (!weekStart) return null;
+    const weekEnd = addDaysToIsoDate(weekStart, 6);
+    const btWk = btData.weekMap.get(weekStart);
+    const liveWk = liveData.weekMap.get(weekStart);
+    const btNetR = btWk ? btWk.netR : 0;
+    const liveNetR = liveWk ? liveWk.netR : 0;
+    return {
+      weekStart,
+      weekEnd,
+      backtest: {
+        weekStart,
+        weekEnd,
+        netR: btNetR,
+        tradeCount: btWk ? btWk.tradeCount : 0,
+      },
+      live: {
+        weekStart,
+        weekEnd,
+        netR: liveNetR,
+        tradeCount: liveWk ? liveWk.tradeCount : 0,
+      },
+      deltaR: roundTo(liveNetR - btNetR, 2),
+    };
+  };
+
+  return {
+    w1: buildPair(w1Start),
+    w2: buildPair(w2Start),
+    lastKeyBacktest: findMostRecentQualifyingKeyWeek(
+      btData.weekMap,
+      btData.trackedAssets,
+      referenceMondayMs,
+    ),
+    lastKeyLive: findMostRecentQualifyingKeyWeek(
+      liveData.weekMap,
+      liveData.trackedAssets,
+      referenceMondayMs,
+    ),
+    btTrackedAssetsCount: btData.trackedAssets.length,
+    liveTrackedAssetsCount: liveData.trackedAssets.length,
+  };
+}
+
 export function formatR(val: number): string {
   const num = roundTo(val, 2);
   const sign = num > 0 ? '+' : '';
