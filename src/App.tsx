@@ -66,6 +66,8 @@ import {
   batchCreateTradesInFirestore,
   batchDeleteMissedTradesInFirestore,
   batchDeleteTradesInFirestore,
+  batchUpdateMissedTradesInFirestore,
+  batchUpdateTradesInFirestore,
   type CloudUserSettings,
   deleteGoogleSheetSourceInFirestore,
   deleteMissedTradeInFirestore,
@@ -86,6 +88,7 @@ import {
   upsertTradeInFirestore,
 } from './utils/firestoreSync';
 import {
+  computeDisciplineMetrics,
   extractWorkPauseComparison,
   isPausaLavoroTrade,
   type LastMistakeInfo,
@@ -101,8 +104,8 @@ import {
   deduplicateImportedTrades,
   exportBackupJson,
   exportTradesCsv,
-  getTradeKey,
   parseBackupJsonContent,
+  upsertImportedTrades,
 } from './utils/importer';
 import {
   loadActivePortfolioAssetsPreference,
@@ -160,6 +163,7 @@ export function App() {
   const [showLastSyncedOnly, setShowLastSyncedOnly] = useState(false);
   const [lastSyncStats, setLastSyncStats] = useState<{
     added: number;
+    updated?: number;
     skipped: number;
     label: string;
   } | null>(null);
@@ -981,6 +985,50 @@ export function App() {
     liveStartDateByAsset,
   ]);
 
+  useEffect(() => {
+    if (!focusedMistakeFilter) return;
+    const recomputed = computeDisciplineMetrics({
+      liveTrades: visibleDashboardLiveTrades,
+      backtestTrades: liveAlignedBacktestTrades,
+      missedTrades: liveAlignedMissedTrades,
+      liveStats: dashboardLiveStats,
+      backtestStats:
+        liveStartDateByAsset.size > 0
+          ? liveAlignedBacktestStats
+          : dashboardBacktestStats,
+      liveStartDateByAsset,
+    });
+    const nextMistake = recomputed.lastMistake;
+    if (
+      !nextMistake ||
+      nextMistake.date !== focusedMistakeFilter.date ||
+      nextMistake.category !== focusedMistakeFilter.category
+    ) {
+      setFocusedMistakeFilter(null);
+      return;
+    }
+    const prevIds = focusedMistakeFilter.tradeIds;
+    const nextIds = nextMistake.tradeIds;
+    const idsChanged =
+      prevIds.length !== nextIds.length ||
+      prevIds.some((id, idx) => id !== nextIds[idx]);
+    if (
+      idsChanged ||
+      nextMistake.primaryTradeId !== focusedMistakeFilter.primaryTradeId
+    ) {
+      setFocusedMistakeFilter(nextMistake);
+    }
+  }, [
+    focusedMistakeFilter,
+    visibleDashboardLiveTrades,
+    liveAlignedBacktestTrades,
+    liveAlignedMissedTrades,
+    dashboardLiveStats,
+    liveAlignedBacktestStats,
+    dashboardBacktestStats,
+    liveStartDateByAsset,
+  ]);
+
   const dashboardWorkPauseComparison = useMemo(() => {
     const missedScope = isLiveAligned
       ? liveAlignedMissedTrades
@@ -1231,6 +1279,47 @@ export function App() {
     }
   };
 
+  const mergeUpsertedTrades = (
+    prev: TradeRecord[],
+    added: TradeRecord[],
+    updated: TradeRecord[],
+  ): TradeRecord[] => {
+    if (added.length === 0 && updated.length === 0) return prev;
+    const updatedById = new Map(updated.map((tr) => [tr.id, tr]));
+    const replaced = prev.map((tr) => updatedById.get(tr.id) ?? tr);
+    const existingIds = new Set(replaced.map((tr) => tr.id));
+    const freshAdded = added.filter((tr) => !existingIds.has(tr.id));
+    return [...replaced, ...freshAdded];
+  };
+
+  const normalizeImportedCategory = (
+    trades: TradeRecord[],
+    category: TradeCategory,
+  ): TradeRecord[] =>
+    trades.map((t) => {
+      if (category === 'missed') {
+        return {
+          ...t,
+          category: 'missed' as const,
+          isMissed: true,
+        };
+      }
+      if (category === 'backtest') {
+        return {
+          ...t,
+          category: 'backtest' as const,
+          isMissed: false,
+          missedReason: undefined,
+        };
+      }
+      return {
+        ...t,
+        category: 'live' as const,
+        isMissed: false,
+        missedReason: undefined,
+      };
+    });
+
   const handleImportTrades = async (imported: TradeRecord[]) => {
     if (!firebaseUser) {
       showToast('Errore: effettua il login per importare su Firebase.');
@@ -1250,46 +1339,34 @@ export function App() {
       return;
     }
 
-    const { addedTrades, skippedDuplicates } = deduplicateImportedTrades(
+    const { addedTrades, updatedTrades, unchangedCount } = upsertImportedTrades(
       existingPool,
       imported,
     );
 
-    const tradesToSyncCloud: TradeRecord[] = [];
+    const addedToSync = normalizeImportedCategory(addedTrades, importCategory);
+    const updatedToSync = normalizeImportedCategory(updatedTrades, importCategory);
 
-    if (addedTrades.length > 0) {
-      if (importCategory === 'missed') {
-        const normalizedMissed = addedTrades.map((t) => ({
-          ...t,
-          category: 'missed' as const,
-          isMissed: true,
-        }));
-        tradesToSyncCloud.push(...normalizedMissed);
-      } else if (importCategory === 'backtest') {
-        const normalizedBt = addedTrades.map((t) => ({
-          ...t,
-          category: 'backtest' as const,
-          isMissed: false,
-          missedReason: undefined,
-        }));
-        tradesToSyncCloud.push(...normalizedBt);
-      } else {
-        const normalizedLive = addedTrades.map((t) => ({
-          ...t,
-          category: 'live' as const,
-          isMissed: false,
-          missedReason: undefined,
-        }));
-        tradesToSyncCloud.push(...normalizedLive);
-      }
-
+    if (addedToSync.length > 0 || updatedToSync.length > 0) {
       try {
         if (importCategory === 'missed') {
-          await batchCreateMissedTradesInFirestore(firebaseUser.uid, tradesToSyncCloud);
-          tradesToSyncCloud.forEach((tr) => missedCloudIdsRef.current.add(tr.id));
+          if (addedToSync.length > 0) {
+            await batchCreateMissedTradesInFirestore(firebaseUser.uid, addedToSync);
+            addedToSync.forEach((tr) => missedCloudIdsRef.current.add(tr.id));
+          }
+          if (updatedToSync.length > 0) {
+            await batchUpdateMissedTradesInFirestore(firebaseUser.uid, updatedToSync);
+            updatedToSync.forEach((tr) => missedCloudIdsRef.current.add(tr.id));
+          }
         } else {
-          await batchCreateTradesInFirestore(firebaseUser.uid, tradesToSyncCloud);
-          tradesToSyncCloud.forEach((tr) => cloudIdsRef.current.add(tr.id));
+          if (addedToSync.length > 0) {
+            await batchCreateTradesInFirestore(firebaseUser.uid, addedToSync);
+            addedToSync.forEach((tr) => cloudIdsRef.current.add(tr.id));
+          }
+          if (updatedToSync.length > 0) {
+            await batchUpdateTradesInFirestore(firebaseUser.uid, updatedToSync);
+            updatedToSync.forEach((tr) => cloudIdsRef.current.add(tr.id));
+          }
         }
       } catch (err) {
         setFatalError(err instanceof Error ? err : new Error(String(err)));
@@ -1297,17 +1374,39 @@ export function App() {
       }
 
       if (importCategory === 'missed') {
-        setMissedTrades((prev) => [...prev, ...tradesToSyncCloud]);
+        setMissedTrades((prev) =>
+          mergeUpsertedTrades(prev, addedToSync, updatedToSync),
+        );
       } else if (importCategory === 'backtest') {
-        setBacktestTrades((prev) => [...prev, ...tradesToSyncCloud]);
+        setBacktestTrades((prev) =>
+          mergeUpsertedTrades(prev, addedToSync, updatedToSync),
+        );
       } else {
-        setLiveTrades((prev) => [...prev, ...tradesToSyncCloud]);
+        setLiveTrades((prev) =>
+          mergeUpsertedTrades(prev, addedToSync, updatedToSync),
+        );
       }
+    }
+
+    const syncedBatch = [...addedToSync, ...updatedToSync];
+    if (syncedBatch.length > 0) {
+      setLastSyncedTrades(syncedBatch);
+      setLastSyncStats({
+        added: addedToSync.length,
+        updated: updatedToSync.length,
+        skipped: unchangedCount,
+        label:
+          importCategory === 'backtest'
+            ? 'Backtest (File)'
+            : importCategory === 'missed'
+              ? 'Trade Non Presi (File)'
+              : 'Journal Reale (File)',
+      });
     }
 
     const perStrategy: Record<string, number> = {};
     let totalNetR = 0;
-    addedTrades.forEach((tr) => {
+    syncedBatch.forEach((tr) => {
       const key = tr.setup || tr.strategy || 'S1';
       perStrategy[key] = (perStrategy[key] ?? 0) + 1;
       totalNetR += Number.isFinite(tr.netR) ? tr.netR : 0;
@@ -1321,13 +1420,13 @@ export function App() {
 
     const baseSummary =
       lang === 'en'
-        ? `Import complete: ${addedTrades.length} new trades added, ${skippedDuplicates} existing trades ignored`
+        ? `Import complete: ${addedToSync.length} new, ${updatedToSync.length} updated, ${unchangedCount} unchanged`
         : lang === 'es'
-          ? `Importación completada: ${addedTrades.length} nuevas operaciones añadidas, ${skippedDuplicates} operaciones existentes omitidas`
-          : `Importazione completata: ${addedTrades.length} nuove operazioni aggiunte, ${skippedDuplicates} operazioni già esistenti ignorate`;
+          ? `Importación completada: ${addedToSync.length} nuevas, ${updatedToSync.length} actualizadas, ${unchangedCount} sin cambios`
+          : `Importazione completata: ${addedToSync.length} nuove, ${updatedToSync.length} aggiornate, ${unchangedCount} invariate`;
 
     const details =
-      addedTrades.length > 0
+      syncedBatch.length > 0
         ? ` | Totale: ${formattedTotalR} (${breakdown})`
         : '';
 
@@ -1355,108 +1454,110 @@ export function App() {
     showToast(`Collegamento ${source.asset} rimosso.`);
   };
 
-  const buildCategoryKeysMap = (
+  const buildCategoryPoolMap = (
     tradesList: TradeRecord[],
-  ): Record<TradeCategory, Set<string>> => {
-    const map: Record<TradeCategory, Set<string>> = {
-      backtest: new Set<string>(),
-      live: new Set<string>(),
-      missed: new Set<string>(),
+  ): Record<TradeCategory, TradeRecord[]> => {
+    const map: Record<TradeCategory, TradeRecord[]> = {
+      backtest: [],
+      live: [],
+      missed: [],
     };
     tradesList.forEach((tr) => {
-      map[tr.category].add(getTradeKey(tr));
+      map[tr.category].push(tr);
     });
     return map;
   };
 
   const runGoogleSheetSyncForSource = async (
     source: GoogleSheetSource,
-    existingMainIds: Set<string>,
-    existingMissedIds: Set<string>,
-    existingKeysByCategory: Record<TradeCategory, Set<string>>,
+    existingPoolByCategory: Record<TradeCategory, TradeRecord[]>,
     skipFirestoreQuery = false,
   ): Promise<{
     outcome: AssetSyncOutcome;
     addedBt: TradeRecord[];
+    updatedBt: TradeRecord[];
     addedLive: TradeRecord[];
+    updatedLive: TradeRecord[];
     addedMissed: TradeRecord[];
+    updatedMissed: TradeRecord[];
   }> => {
     const fetched = await fetchAndParseGoogleSheetTrades(source);
     const targetCollection =
       source.category === 'missed' ? 'missedTrades' : 'trades';
-    const targetExistingIds =
-      source.category === 'missed' ? existingMissedIds : existingMainIds;
-    const existingKeys = existingKeysByCategory[source.category];
 
-    // Before importing, generate getTradeKey for all existing Firestore trades of the user and store them in a Set
     if (firebaseUser && !skipFirestoreQuery) {
       const snapshot = await fetchExistingFirestoreTradesAndIds(
         firebaseUser.uid,
         targetCollection,
       );
-      snapshot.ids.forEach((id) => targetExistingIds.add(id));
-      snapshot.trades.forEach((tr) => {
-        existingKeysByCategory[tr.category].add(getTradeKey(tr));
-      });
+      if (targetCollection === 'missedTrades') {
+        existingPoolByCategory.missed = snapshot.trades.filter(
+          (tr) => tr.category === 'missed',
+        );
+      } else {
+        existingPoolByCategory.backtest = snapshot.trades.filter(
+          (tr) => tr.category === 'backtest',
+        );
+        existingPoolByCategory.live = snapshot.trades.filter(
+          (tr) => tr.category === 'live',
+        );
+      }
     }
 
-    const addedTrades: TradeRecord[] = [];
-    let skippedCount = 0;
+    const incomingNormalized = normalizeImportedCategory(
+      fetched.trades,
+      source.category,
+    );
+    const { addedTrades, updatedTrades, unchangedCount } = upsertImportedTrades(
+      existingPoolByCategory[source.category],
+      incomingNormalized,
+    );
 
-    fetched.trades.forEach((tr) => {
-      const tradeKey = getTradeKey(tr);
-      if (!tr.id || existingKeys.has(tradeKey) || targetExistingIds.has(tr.id)) {
-        skippedCount += 1;
-        return;
-      }
-      existingKeys.add(tradeKey);
-      targetExistingIds.add(tr.id);
-      addedTrades.push(tr);
-    });
+    const addedNormalized = normalizeImportedCategory(addedTrades, source.category);
+    const updatedNormalized = normalizeImportedCategory(
+      updatedTrades,
+      source.category,
+    );
 
-    const addedBt: TradeRecord[] = [];
-    const addedLive: TradeRecord[] = [];
-    const addedMissed: TradeRecord[] = [];
+    existingPoolByCategory[source.category] = mergeUpsertedTrades(
+      existingPoolByCategory[source.category],
+      addedNormalized,
+      updatedNormalized,
+    );
 
-    addedTrades.forEach((tr) => {
-      if (source.category === 'backtest') {
-        const normalizedBt: TradeRecord = {
-          ...tr,
-          category: 'backtest',
-          isMissed: false,
-          missedReason: undefined,
-        };
-        addedBt.push(normalizedBt);
-      } else if (source.category === 'missed') {
-        const normalizedMissed: TradeRecord = {
-          ...tr,
-          category: 'missed',
-          isMissed: true,
-        };
-        addedMissed.push(normalizedMissed);
-      } else {
-        const normalizedLive: TradeRecord = {
-          ...tr,
-          category: 'live',
-          isMissed: false,
-          missedReason: undefined,
-        };
-        addedLive.push(normalizedLive);
-      }
-    });
+    const addedBt = source.category === 'backtest' ? addedNormalized : [];
+    const updatedBt = source.category === 'backtest' ? updatedNormalized : [];
+    const addedLive = source.category === 'live' ? addedNormalized : [];
+    const updatedLive = source.category === 'live' ? updatedNormalized : [];
+    const addedMissed = source.category === 'missed' ? addedNormalized : [];
+    const updatedMissed = source.category === 'missed' ? updatedNormalized : [];
 
     const newMainTradesForCloud = [...addedBt, ...addedLive];
+    const updatedMainTradesForCloud = [...updatedBt, ...updatedLive];
+
     if (firebaseUser && newMainTradesForCloud.length > 0) {
       newMainTradesForCloud.forEach((tr) => cloudIdsRef.current.add(tr.id));
       await batchCreateTradesInFirestore(firebaseUser.uid, newMainTradesForCloud);
+    }
+    if (firebaseUser && updatedMainTradesForCloud.length > 0) {
+      updatedMainTradesForCloud.forEach((tr) => cloudIdsRef.current.add(tr.id));
+      await batchUpdateTradesInFirestore(
+        firebaseUser.uid,
+        updatedMainTradesForCloud,
+      );
     }
     if (firebaseUser && addedMissed.length > 0) {
       addedMissed.forEach((tr) => missedCloudIdsRef.current.add(tr.id));
       await batchCreateMissedTradesInFirestore(firebaseUser.uid, addedMissed);
     }
+    if (firebaseUser && updatedMissed.length > 0) {
+      updatedMissed.forEach((tr) => missedCloudIdsRef.current.add(tr.id));
+      await batchUpdateMissedTradesInFirestore(firebaseUser.uid, updatedMissed);
+    }
 
-    const newCount = addedTrades.length;
-    const shortStatus = `${skippedCount} vecchi + ${newCount} nuovi`;
+    const newCount = addedNormalized.length;
+    const updatedCount = updatedNormalized.length;
+    const shortStatus = `${unchangedCount} inv. + ${updatedCount} agg. + ${newCount} nuovi`;
     const summaryMsg = `Sync (${source.asset}): ${shortStatus}`;
     if (firebaseUser) {
       await updateGoogleSheetSyncStatusInFirestore(
@@ -1478,60 +1579,69 @@ export function App() {
         asset: source.asset,
         status: 'success',
         added: newCount,
-        skipped: skippedCount,
+        updated: updatedCount,
+        skipped: unchangedCount,
         tabsScanned,
         message: summaryMsg,
       },
       addedBt,
+      updatedBt,
       addedLive,
+      updatedLive,
       addedMissed,
+      updatedMissed,
     };
   };
 
   const handleSyncSingleGoogleSheet = async (
     source: GoogleSheetSource,
   ): Promise<AssetSyncOutcome> => {
-    const existingMainIds = new Set<string>(
-      firebaseUser ? [] : [...backtestTrades, ...liveTrades].map((tr) => tr.id),
-    );
-    const existingMissedIds = new Set<string>(
-      firebaseUser ? [] : missedTrades.map((tr) => tr.id),
-    );
-    const existingKeysByCategory = buildCategoryKeysMap(
+    const existingPoolByCategory = buildCategoryPoolMap(
       firebaseUser ? [] : [...backtestTrades, ...liveTrades, ...missedTrades],
     );
 
     try {
-      const { outcome, addedBt, addedLive, addedMissed } =
-        await runGoogleSheetSyncForSource(
-          source,
-          existingMainIds,
-          existingMissedIds,
-          existingKeysByCategory,
-          false,
+      const {
+        outcome,
+        addedBt,
+        updatedBt,
+        addedLive,
+        updatedLive,
+        addedMissed,
+        updatedMissed,
+      } = await runGoogleSheetSyncForSource(
+        source,
+        existingPoolByCategory,
+        false,
+      );
+
+      if (addedBt.length > 0 || updatedBt.length > 0) {
+        setBacktestTrades((prev) =>
+          mergeUpsertedTrades(prev, addedBt, updatedBt),
         );
-
-      const appendUniqueById = (prev: TradeRecord[], incoming: TradeRecord[]) => {
-        const map = new Map<string, TradeRecord>();
-        prev.forEach((tr) => map.set(tr.id, tr));
-        incoming.forEach((tr) => map.set(tr.id, tr));
-        return Array.from(map.values());
-      };
-
-      if (addedBt.length > 0) {
-        setBacktestTrades((prev) => appendUniqueById(prev, addedBt));
       }
-      if (addedLive.length > 0) {
-        setLiveTrades((prev) => appendUniqueById(prev, addedLive));
+      if (addedLive.length > 0 || updatedLive.length > 0) {
+        setLiveTrades((prev) =>
+          mergeUpsertedTrades(prev, addedLive, updatedLive),
+        );
       }
-      if (addedMissed.length > 0) {
-        setMissedTrades((prev) => appendUniqueById(prev, addedMissed));
+      if (addedMissed.length > 0 || updatedMissed.length > 0) {
+        setMissedTrades((prev) =>
+          mergeUpsertedTrades(prev, addedMissed, updatedMissed),
+        );
       }
 
       const newlyAdded = [...addedBt, ...addedLive, ...addedMissed];
-      setLastSyncedTrades(newlyAdded);
+      const syncedBatch = [
+        ...newlyAdded,
+        ...updatedBt,
+        ...updatedLive,
+        ...updatedMissed,
+      ];
+      setLastSyncedTrades(syncedBatch);
       setLastSyncStats({
         added: outcome.added,
+        updated: outcome.updated ?? 0,
         skipped: outcome.skipped,
         label: source.asset,
       });
@@ -1548,6 +1658,7 @@ export function App() {
         asset: source.asset,
         status: 'error',
         added: 0,
+        updated: 0,
         skipped: 0,
         tabsScanned: [],
         message,
@@ -1558,13 +1669,7 @@ export function App() {
   const handleSyncAllGoogleSheets = async (
     onProgress?: (currentIndex: number, total: number, asset: string) => void,
   ): Promise<AssetSyncOutcome[]> => {
-    const existingMainIds = new Set<string>(
-      firebaseUser ? [] : [...backtestTrades, ...liveTrades].map((tr) => tr.id),
-    );
-    const existingMissedIds = new Set<string>(
-      firebaseUser ? [] : missedTrades.map((tr) => tr.id),
-    );
-    const existingKeysByCategory = buildCategoryKeysMap(
+    const existingPoolByCategory = buildCategoryPoolMap(
       firebaseUser ? [] : [...backtestTrades, ...liveTrades, ...missedTrades],
     );
 
@@ -1574,14 +1679,15 @@ export function App() {
           fetchExistingFirestoreTradesAndIds(firebaseUser.uid, 'trades'),
           fetchExistingFirestoreTradesAndIds(firebaseUser.uid, 'missedTrades'),
         ]);
-        mainSnap.ids.forEach((id) => existingMainIds.add(id));
-        missedSnap.ids.forEach((id) => existingMissedIds.add(id));
-        mainSnap.trades.forEach((tr) => {
-          existingKeysByCategory[tr.category].add(getTradeKey(tr));
-        });
-        missedSnap.trades.forEach((tr) => {
-          existingKeysByCategory.missed.add(getTradeKey(tr));
-        });
+        existingPoolByCategory.backtest = mainSnap.trades.filter(
+          (tr) => tr.category === 'backtest',
+        );
+        existingPoolByCategory.live = mainSnap.trades.filter(
+          (tr) => tr.category === 'live',
+        );
+        existingPoolByCategory.missed = missedSnap.trades.filter(
+          (tr) => tr.category === 'missed',
+        );
       } catch (err) {
         setFatalError(err instanceof Error ? err : new Error(String(err)));
         return [];
@@ -1590,8 +1696,11 @@ export function App() {
 
     const outcomes: AssetSyncOutcome[] = [];
     const allAddedBt: TradeRecord[] = [];
+    const allUpdatedBt: TradeRecord[] = [];
     const allAddedLive: TradeRecord[] = [];
+    const allUpdatedLive: TradeRecord[] = [];
     const allAddedMissed: TradeRecord[] = [];
+    const allUpdatedMissed: TradeRecord[] = [];
 
     for (let i = 0; i < googleSheets.length; i++) {
       const src = googleSheets[i];
@@ -1599,21 +1708,23 @@ export function App() {
       try {
         const res = await runGoogleSheetSyncForSource(
           src,
-          existingMainIds,
-          existingMissedIds,
-          existingKeysByCategory,
+          existingPoolByCategory,
           Boolean(firebaseUser),
         );
         outcomes.push(res.outcome);
         allAddedBt.push(...res.addedBt);
+        allUpdatedBt.push(...res.updatedBt);
         allAddedLive.push(...res.addedLive);
+        allUpdatedLive.push(...res.updatedLive);
         allAddedMissed.push(...res.addedMissed);
+        allUpdatedMissed.push(...res.updatedMissed);
       } catch (err) {
         outcomes.push({
           sourceId: src.id,
           asset: src.asset,
           status: 'error',
           added: 0,
+          updated: 0,
           skipped: 0,
           tabsScanned: [],
           message:
@@ -1624,37 +1735,44 @@ export function App() {
       }
     }
 
-    const appendUniqueById = (prev: TradeRecord[], incoming: TradeRecord[]) => {
-      const map = new Map<string, TradeRecord>();
-      prev.forEach((tr) => map.set(tr.id, tr));
-      incoming.forEach((tr) => map.set(tr.id, tr));
-      return Array.from(map.values());
-    };
-
-    if (allAddedBt.length > 0) {
-      setBacktestTrades((prev) => appendUniqueById(prev, allAddedBt));
+    if (allAddedBt.length > 0 || allUpdatedBt.length > 0) {
+      setBacktestTrades((prev) =>
+        mergeUpsertedTrades(prev, allAddedBt, allUpdatedBt),
+      );
     }
-    if (allAddedLive.length > 0) {
-      setLiveTrades((prev) => appendUniqueById(prev, allAddedLive));
+    if (allAddedLive.length > 0 || allUpdatedLive.length > 0) {
+      setLiveTrades((prev) =>
+        mergeUpsertedTrades(prev, allAddedLive, allUpdatedLive),
+      );
     }
-    if (allAddedMissed.length > 0) {
-      setMissedTrades((prev) => appendUniqueById(prev, allAddedMissed));
+    if (allAddedMissed.length > 0 || allUpdatedMissed.length > 0) {
+      setMissedTrades((prev) =>
+        mergeUpsertedTrades(prev, allAddedMissed, allUpdatedMissed),
+      );
     }
 
     const totalAdded = outcomes.reduce((s, o) => s + o.added, 0);
+    const totalUpdated = outcomes.reduce((s, o) => s + (o.updated ?? 0), 0);
     const totalSkipped = outcomes.reduce((s, o) => s + o.skipped, 0);
     const errorCount = outcomes.filter((o) => o.status === 'error').length;
 
     const newlyAdded = [...allAddedBt, ...allAddedLive, ...allAddedMissed];
-    setLastSyncedTrades(newlyAdded);
+    const syncedBatch = [
+      ...newlyAdded,
+      ...allUpdatedBt,
+      ...allUpdatedLive,
+      ...allUpdatedMissed,
+    ];
+    setLastSyncedTrades(syncedBatch);
     setLastSyncStats({
       added: totalAdded,
+      updated: totalUpdated,
       skipped: totalSkipped,
       label: lang === 'en' ? 'All Assets' : 'Tutti gli Asset',
     });
     setShowLastSyncedOnly(newlyAdded.length > 0);
 
-    const baseAllMsg = `Sincronizzazione completata: ${totalSkipped} vecchi + ${totalAdded} nuovi`;
+    const baseAllMsg = `Sincronizzazione completata: ${totalSkipped} inv. + ${totalUpdated} agg. + ${totalAdded} nuovi`;
 
     showToast(
       errorCount > 0 ? `${baseAllMsg} (${errorCount} asset con errore)` : baseAllMsg,
@@ -2592,9 +2710,13 @@ export function App() {
                       <span className="font-medium text-slate-200">
                         Sync {lastSyncStats.label}:{' '}
                         <span className="font-mono text-slate-300">
-                          {lastSyncStats.skipped} vecchi
+                          {lastSyncStats.skipped} invariati
                         </span>{' '}
-                        <span className="text-slate-500">+</span>{' '}
+                        <span className="text-slate-500">·</span>{' '}
+                        <span className="font-mono font-semibold text-amber-400">
+                          {lastSyncStats.updated ?? 0} aggiornati
+                        </span>{' '}
+                        <span className="text-slate-500">·</span>{' '}
                         <span className="font-mono font-semibold text-emerald-400">
                           {lastSyncStats.added} nuovi
                         </span>

@@ -683,6 +683,38 @@ export async function batchCreateTradesInFirestore(
   }
 }
 
+export async function batchUpdateTradesInFirestore(
+  uid: string,
+  trades: TradeRecord[],
+): Promise<void> {
+  const validTrades = trades.filter(
+    (tr) => tr.category === 'backtest' || tr.category === 'live',
+  );
+  if (validTrades.length === 0) return;
+  const safeUid = sanitizeId(uid, 'user');
+  const colPath = `users/${safeUid}/trades`;
+
+  const CHUNK_SIZE = 400;
+  try {
+    for (let i = 0; i < validTrades.length; i += CHUNK_SIZE) {
+      const chunk = validTrades.slice(i, i + CHUNK_SIZE);
+      const batch = writeBatch(db);
+      chunk.forEach((tr) => {
+        const { safeId, payload } = buildTradePayload(
+          { ...tr, isMissed: false, missedReason: undefined },
+          safeUid,
+          'update',
+        );
+        const ref = doc(db, 'users', safeUid, 'trades', safeId);
+        batch.update(ref, payload);
+      });
+      await batch.commit();
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, colPath);
+  }
+}
+
 export async function deleteTradeInFirestore(
   uid: string,
   tradeId: string,
@@ -845,6 +877,35 @@ export async function batchCreateMissedTradesInFirestore(
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, colPath);
+  }
+}
+
+export async function batchUpdateMissedTradesInFirestore(
+  uid: string,
+  trades: TradeRecord[],
+): Promise<void> {
+  if (trades.length === 0) return;
+  const safeUid = sanitizeId(uid, 'user');
+  const colPath = `users/${safeUid}/missedTrades`;
+
+  const CHUNK_SIZE = 400;
+  try {
+    for (let i = 0; i < trades.length; i += CHUNK_SIZE) {
+      const chunk = trades.slice(i, i + CHUNK_SIZE);
+      const batch = writeBatch(db);
+      chunk.forEach((tr) => {
+        const { safeId, payload } = buildTradePayload(
+          { ...tr, category: 'missed', isMissed: true },
+          safeUid,
+          'update',
+        );
+        const ref = doc(db, 'users', safeUid, 'missedTrades', safeId);
+        batch.update(ref, payload);
+      });
+      await batch.commit();
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, colPath);
   }
 }
 

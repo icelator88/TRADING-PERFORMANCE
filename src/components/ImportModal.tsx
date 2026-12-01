@@ -11,10 +11,10 @@ import {
 import {
   autoDetectColumnMapping,
   buildTradesFromSheet,
-  deduplicateImportedTrades,
   deriveAssetFromFilename,
   parseUploadedFile,
   STACKED_BLOCK_SETUPS,
+  upsertImportedTrades,
 } from '../utils/importer';
 
 interface ImportModalProps {
@@ -130,8 +130,11 @@ export function ImportModal({
     allCandidateTrades.push(...sheetTrades);
   });
 
-  const { addedTrades: dedupedNewTrades, skippedDuplicates } =
-    deduplicateImportedTrades(existingTrades, allCandidateTrades);
+  const {
+    addedTrades: dedupedNewTrades,
+    updatedTrades: matchedUpdatedTrades,
+    unchangedCount,
+  } = upsertImportedTrades(existingTrades, allCandidateTrades);
 
   const previewTrades = allCandidateTrades.slice(0, 8);
 
@@ -214,12 +217,15 @@ export function ImportModal({
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
                 <div className="rounded-md border border-[#1E2634] bg-[#0B0E14] p-3.5">
                   <div className="text-slate-400">{t.importer.detectedRows}</div>
-                  <div className="mt-1 flex items-baseline gap-2 font-mono tabular-nums">
+                  <div className="mt-1 flex flex-wrap items-baseline gap-2 font-mono tabular-nums">
                     <span className="text-xl font-bold text-emerald-400">
                       {dedupedNewTrades.length}
                     </span>
+                    <span className="text-[11px] font-semibold text-amber-400">
+                      +{matchedUpdatedTrades.length} agg.
+                    </span>
                     <span className="text-[11px] text-slate-400">
-                      / {totalDetectedRows} ({skippedDuplicates} dup.)
+                      / {totalDetectedRows} ({unchangedCount} inv.)
                     </span>
                   </div>
                 </div>

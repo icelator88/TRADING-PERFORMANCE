@@ -581,6 +581,257 @@ function extractTableAssetTag(id: string | undefined): string {
   return '';
 }
 
+export interface UpsertImportedTradesResult {
+  addedTrades: TradeRecord[];
+  updatedTrades: TradeRecord[];
+  unchangedCount: number;
+}
+
+export function buildTradeDateAssetKey(
+  trade: Pick<TradeRecord, 'date' | 'asset'>,
+): string {
+  const parsedDate = normalizeImportDate(trade.date);
+  const date = /^\d{4}-\d{2}-\d{2}$/.test(parsedDate)
+    ? parsedDate
+    : String(trade.date ?? '').trim();
+  const asset = normalizeAssetKey(trade.asset);
+  return `${date}|${asset}`;
+}
+
+function buildStableExtraColumnsMap(
+  extra: Record<string, string> | undefined,
+): Record<string, string> {
+  if (!extra) return {};
+  const out: Record<string, string> = {};
+  Object.keys(extra)
+    .sort()
+    .forEach((k) => {
+      const val = String(extra[k] ?? '').trim();
+      if (val) out[k] = val;
+    });
+  return out;
+}
+
+function areOptionalNumbersEqual(
+  a: number | null | undefined,
+  b: number | null | undefined,
+  eps = 0.001,
+): boolean {
+  const hasA = typeof a === 'number' && Number.isFinite(a);
+  const hasB = typeof b === 'number' && Number.isFinite(b);
+  if (!hasA && !hasB) return true;
+  if (hasA !== hasB) return false;
+  return Math.abs((a as number) - (b as number)) <= eps;
+}
+
+function areTradesEquivalentForUpsert(a: TradeRecord, b: TradeRecord): boolean {
+  if (a.category !== b.category) return false;
+  if (normalizeImportDate(a.date) !== normalizeImportDate(b.date)) return false;
+  if ((a.day ?? '').trim() !== (b.day ?? '').trim()) return false;
+  if ((a.session ?? '').trim() !== (b.session ?? '').trim()) return false;
+  if (normalizeImportTime(a.entryTime) !== normalizeImportTime(b.entryTime)) return false;
+  if (normalizeImportTime(a.exitTime) !== normalizeImportTime(b.exitTime)) return false;
+  if (normalizeAssetKey(a.asset) !== normalizeAssetKey(b.asset)) return false;
+  if (
+    normalizeSetupName(a.setup || a.strategy) !==
+    normalizeSetupName(b.setup || b.strategy)
+  ) {
+    return false;
+  }
+  if (a.bias !== b.bias) return false;
+  if (a.outcome !== b.outcome) return false;
+  if (!areOptionalNumbersEqual(a.riskPct, b.riskPct)) return false;
+  if (!areOptionalNumbersEqual(a.netR, b.netR)) return false;
+  if (!areOptionalNumbersEqual(a.netReturnPct, b.netReturnPct)) return false;
+  if (!areOptionalNumbersEqual(a.rrMax, b.rrMax)) return false;
+  if (!areOptionalNumbersEqual(a.entryPrice, b.entryPrice, 0.000001)) return false;
+  if (!areOptionalNumbersEqual(a.slPrice, b.slPrice, 0.000001)) return false;
+  if (!areOptionalNumbersEqual(a.tpPrice, b.tpPrice, 0.000001)) return false;
+  if (!areOptionalNumbersEqual(a.slPips, b.slPips)) return false;
+  if (!areOptionalNumbersEqual(a.tpPips, b.tpPips)) return false;
+  if (!areOptionalNumbersEqual(a.targetRR, b.targetRR)) return false;
+  if ((a.missedReason ?? '').trim() !== (b.missedReason ?? '').trim()) return false;
+  if ((a.notes ?? '').trim() !== (b.notes ?? '').trim()) return false;
+  if ((a.tradingViewUrl ?? '').trim() !== (b.tradingViewUrl ?? '').trim()) return false;
+
+  const extraA = buildStableExtraColumnsMap(a.extraColumns);
+  const extraB = buildStableExtraColumnsMap(b.extraColumns);
+  const keysA = Object.keys(extraA);
+  const keysB = Object.keys(extraB);
+  if (keysA.length !== keysB.length) return false;
+  for (let i = 0; i < keysA.length; i++) {
+    const key = keysA[i];
+    if (key !== keysB[i] || extraA[key] !== extraB[key]) return false;
+  }
+
+  return true;
+}
+
+export function mergeImportedTradeWithExisting(
+  existing: TradeRecord,
+  incoming: TradeRecord,
+): TradeRecord {
+  const category = existing.category;
+  const setup = normalizeSetupName(incoming.setup || incoming.strategy || 'S1');
+  const nextExtra = buildStableExtraColumnsMap(incoming.extraColumns);
+
+  const merged: TradeRecord = {
+    id: existing.id,
+    category,
+    date: incoming.date,
+    day: incoming.day?.trim() || undefined,
+    session: incoming.session?.trim() || undefined,
+    entryTime: incoming.entryTime ? normalizeImportTime(incoming.entryTime) || undefined : undefined,
+    exitTime: incoming.exitTime ? normalizeImportTime(incoming.exitTime) || undefined : undefined,
+    asset: incoming.asset.trim().toUpperCase(),
+    setup,
+    strategy: setup,
+    isMissed: category === 'missed',
+    bias: incoming.bias === 'SHORT' ? 'SHORT' : 'LONG',
+    riskPct:
+      typeof incoming.riskPct === 'number' && Number.isFinite(incoming.riskPct) && incoming.riskPct >= 0
+        ? incoming.riskPct
+        : 1,
+    entryPrice: incoming.entryPrice ?? null,
+    slPrice: incoming.slPrice ?? null,
+    tpPrice: incoming.tpPrice ?? null,
+    slPips: incoming.slPips ?? null,
+    tpPips: incoming.tpPips ?? null,
+    targetRR: incoming.targetRR ?? null,
+    outcome: incoming.outcome,
+    netR: Number.isFinite(incoming.netR) ? roundTo(incoming.netR, 2) : 0,
+    rrMax: incoming.rrMax ?? null,
+    netReturnPct: Number.isFinite(incoming.netReturnPct)
+      ? roundTo(incoming.netReturnPct, 2)
+      : 0,
+    missedReason:
+      category === 'missed'
+        ? incoming.missedReason?.trim() ||
+          existing.missedReason ||
+          (incoming.outcome === 'UNFILLED' ? 'Ordine Non Fillato' : MISSED_REASONS[0])
+        : undefined,
+    notes: (incoming.notes ?? '').trim(),
+    tradingViewUrl: (incoming.tradingViewUrl ?? '').trim(),
+    extraColumns: Object.keys(nextExtra).length > 0 ? nextExtra : undefined,
+    createdAt: existing.createdAt,
+  };
+
+  return runRowCalculationEngine(merged);
+}
+
+/**
+ * Full upsert planner for re-imports:
+ * Matches incoming trades against existing trades by Date + Asset (prioritizing
+ * exact ID / Setup / Time tie-breakers when multiple trades share the same Date + Asset),
+ * overwrites all trade fields on matches, and marks genuinely new rows as additions.
+ */
+export function upsertImportedTrades(
+  existingTrades: TradeRecord[],
+  incomingTrades: TradeRecord[],
+): UpsertImportedTradesResult {
+  const existingByDateAsset = new Map<string, TradeRecord[]>();
+  existingTrades.forEach((tr) => {
+    const key = buildTradeDateAssetKey(tr);
+    const arr = existingByDateAsset.get(key) ?? [];
+    arr.push(tr);
+    existingByDateAsset.set(key, arr);
+  });
+
+  const claimedExistingIds = new Set<string>();
+  const matchedPairByIncomingIdx = new Map<number, TradeRecord>();
+
+  const normSetupKey = (tr: TradeRecord) =>
+    normalizeSetupName(tr.setup || tr.strategy || 'S1').toUpperCase();
+  const normTimeKey = (tr: TradeRecord) => normalizeImportTime(tr.entryTime);
+
+  const runPass = (
+    predicate: (existing: TradeRecord, incoming: TradeRecord) => boolean,
+  ) => {
+    incomingTrades.forEach((incoming, idx) => {
+      if (matchedPairByIncomingIdx.has(idx)) return;
+      const candidates = existingByDateAsset.get(buildTradeDateAssetKey(incoming));
+      if (!candidates || candidates.length === 0) return;
+
+      const match = candidates.find(
+        (cand) => !claimedExistingIds.has(cand.id) && predicate(cand, incoming),
+      );
+      if (match) {
+        claimedExistingIds.add(match.id);
+        matchedPairByIncomingIdx.set(idx, match);
+      }
+    });
+  };
+
+  // Pass 1: Exact ID within Date + Asset
+  runPass((cand, inc) => Boolean(inc.id && cand.id === inc.id));
+
+  // Pass 2: Same Setup + same EntryTime within Date + Asset
+  runPass(
+    (cand, inc) =>
+      normSetupKey(cand) === normSetupKey(inc) &&
+      normTimeKey(cand) !== '' &&
+      normTimeKey(cand) === normTimeKey(inc),
+  );
+
+  // Pass 3: Same Setup OR same EntryTime within Date + Asset
+  runPass(
+    (cand, inc) =>
+      normSetupKey(cand) === normSetupKey(inc) ||
+      (normTimeKey(cand) !== '' && normTimeKey(cand) === normTimeKey(inc)),
+  );
+
+  // Pass 4: Fallback match purely by Date + Asset (preferring same bias/tableTag)
+  runPass(
+    (cand, inc) =>
+      cand.bias === inc.bias &&
+      extractTableAssetTag(cand.id) === extractTableAssetTag(inc.id),
+  );
+  runPass(() => true);
+
+  const addedTrades: TradeRecord[] = [];
+  const updatedTrades: TradeRecord[] = [];
+  let unchangedCount = 0;
+
+  const seenNewIds = new Set<string>();
+  const seenNewBatchKeys = new Set<string>();
+
+  incomingTrades.forEach((incoming, idx) => {
+    const matchedExisting = matchedPairByIncomingIdx.get(idx);
+    if (matchedExisting) {
+      const merged = mergeImportedTradeWithExisting(matchedExisting, incoming);
+      if (areTradesEquivalentForUpsert(matchedExisting, merged)) {
+        unchangedCount += 1;
+      } else {
+        updatedTrades.push(merged);
+      }
+      return;
+    }
+
+    if (incoming.id && seenNewIds.has(incoming.id)) {
+      unchangedCount += 1;
+      return;
+    }
+
+    const dupKey = buildTradeDuplicateKey(incoming);
+    const tableTag = extractTableAssetTag(incoming.id);
+    const batchKey = tableTag ? `${dupKey}|${tableTag}` : dupKey;
+    if (seenNewBatchKeys.has(batchKey)) {
+      unchangedCount += 1;
+      return;
+    }
+
+    if (incoming.id) seenNewIds.add(incoming.id);
+    seenNewBatchKeys.add(batchKey);
+    addedTrades.push(incoming);
+  });
+
+  return {
+    addedTrades,
+    updatedTrades,
+    unchangedCount,
+  };
+}
+
 export function deduplicateImportedTrades(
   existingTrades: TradeRecord[],
   incomingTrades: TradeRecord[],
@@ -693,6 +944,8 @@ interface ResolvedColIndices {
   link: number;
   asset?: number;
   setup?: number;
+  riskPct?: number;
+  netReturnPct?: number;
   maxMappedCol: number;
 }
 
@@ -763,7 +1016,7 @@ function resolveHeaderColumns(row: unknown[]): {
       matchedNamedCount++;
       maxIdx = Math.max(maxIdx, idx);
     } else if (
-      (label === '# R' || label === '#R' || label === 'R' || label === 'NET R' || label === 'R NETTO') &&
+      (label === '# R' || label === '#R' || label === 'R' || label === 'NET R' || label === 'R NETTO' || label === 'R:R NETTO') &&
       detected.netR === undefined
     ) {
       detected.netR = idx;
@@ -781,10 +1034,24 @@ function resolveHeaderColumns(row: unknown[]): {
       matchedNamedCount++;
       maxIdx = Math.max(maxIdx, idx);
     } else if (
-      (label === 'LINK' || label === 'URL' || label === 'TRADINGVIEW' || label === 'TV' || label === 'GRAFICO' || label === 'CHART') &&
+      (label === 'LINK' || label === 'URL' || label === 'TRADINGVIEW' || label === 'TRADINGVIEW LINK' || label === 'TV' || label === 'GRAFICO' || label === 'CHART') &&
       detected.link === undefined
     ) {
       detected.link = idx;
+      matchedNamedCount++;
+      maxIdx = Math.max(maxIdx, idx);
+    } else if (
+      (label === 'RISK %' || label === 'RISK%' || label === 'RISK' || label === 'RISCHIO %' || label === 'RISCHIO%') &&
+      detected.riskPct === undefined
+    ) {
+      detected.riskPct = idx;
+      matchedNamedCount++;
+      maxIdx = Math.max(maxIdx, idx);
+    } else if (
+      (label === 'RETURN %' || label === 'RETURN%' || label === 'RENDIMENTO %' || label === 'RENDIMENTO%') &&
+      detected.netReturnPct === undefined
+    ) {
+      detected.netReturnPct = idx;
       matchedNamedCount++;
       maxIdx = Math.max(maxIdx, idx);
     } else if (
@@ -834,6 +1101,8 @@ function resolveHeaderColumns(row: unknown[]): {
         link: detected.link ?? Math.max(maxIdx + 1, baseCol + 11),
         asset: detected.asset,
         setup: detected.setup,
+        riskPct: detected.riskPct,
+        netReturnPct: detected.netReturnPct,
         maxMappedCol: Math.max(maxIdx, baseCol + 11),
       },
     };
@@ -1051,6 +1320,15 @@ function rowsMatrixToParsedSheet(
       }
     }
 
+    const riskColVal =
+      activeCols.riskPct !== undefined
+        ? parseNumericRCell(row[activeCols.riskPct])
+        : null;
+    const returnColVal =
+      activeCols.netReturnPct !== undefined
+        ? parseNumericRCell(row[activeCols.netReturnPct])
+        : null;
+
     const rowObj: Record<string, string> = {
       DATA: dateIso,
       GIORNO: String(row[activeCols.day] ?? '').trim(),
@@ -1070,6 +1348,8 @@ function rowsMatrixToParsedSheet(
       __tableIndex: String(tableIndex),
       __assetIndex: String(assetIndex),
       ...(resolvedRowAsset ? { ASSET: resolvedRowAsset, __rowAsset: resolvedRowAsset } : {}),
+      ...(riskColVal !== null ? { 'RISK %': String(riskColVal) } : {}),
+      ...(returnColVal !== null ? { 'RETURN %': String(returnColVal) } : {}),
     };
 
     blockCounts[effectiveBlockIndex] = (blockCounts[effectiveBlockIndex] ?? 0) + 1;
@@ -1077,9 +1357,9 @@ function rowsMatrixToParsedSheet(
   }
 
   const detectedFiveBlocks = blockCounts.length >= 2;
-  const headers = hasPerRowAsset
-    ? [...STRICT_HEADERS, 'ASSET']
-    : [...STRICT_HEADERS];
+  const headers: string[] = [...STRICT_HEADERS];
+  if (hasPerRowAsset) headers.push('ASSET');
+  if (parsedRows.some((r) => 'RISK %' in r)) headers.push('RISK %');
 
   return {
     sheetName: sheetName.trim(),
@@ -1267,6 +1547,8 @@ export function autoDetectColumnMapping(headers: string[]): Record<string, Mappi
       mapping[h] = 'asset';
     } else if (upper === 'SETUP') {
       mapping[h] = 'setup';
+    } else if (upper === 'RISK %' || upper === 'RISCHIO %' || upper === 'RISK') {
+      mapping[h] = 'riskPct';
     } else {
       mapping[h] = strictPositional[idx] ?? 'ignore';
     }
@@ -1392,8 +1674,14 @@ export function buildTradesFromSheet(
     }
 
     const netR = netRParsed !== null ? roundTo(netRParsed, 2) : 0;
-    const riskParsed = parseNumericRCell(fieldValues.riskPct);
-    const riskPct = riskParsed !== null && riskParsed >= 0 ? riskParsed : 1;
+    const riskParsed = parseNumericRCell(fieldValues.riskPct ?? rawRow['RISK %']);
+    const returnParsed = parseNumericRCell(rawRow['RETURN %']);
+    const riskPct =
+      riskParsed !== null && riskParsed >= 0
+        ? riskParsed
+        : returnParsed !== null && Math.abs(netR) > 0.0001
+          ? roundTo(Math.abs(returnParsed / netR), 2)
+          : 1;
     const entryParsed = parseNumericRCell(fieldValues.entryPrice);
     const slParsed = parseNumericRCell(fieldValues.slPrice);
     const tpParsed = parseNumericRCell(fieldValues.tpPrice);

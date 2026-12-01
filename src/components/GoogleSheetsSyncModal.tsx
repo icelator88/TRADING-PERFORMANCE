@@ -21,6 +21,7 @@ export interface AssetSyncOutcome {
   asset: string;
   status: 'success' | 'error';
   added: number;
+  updated?: number;
   skipped: number;
   tabsScanned: string[];
   message: string;
@@ -242,6 +243,7 @@ export function GoogleSheetsSyncModal({
 
   const recentOutcomes = Object.values(outcomesById);
   const aggregateAdded = recentOutcomes.reduce((sum, o) => sum + o.added, 0);
+  const aggregateUpdated = recentOutcomes.reduce((sum, o) => sum + (o.updated ?? 0), 0);
   const aggregateSkipped = recentOutcomes.reduce((sum, o) => sum + o.skipped, 0);
 
   return (
@@ -600,16 +602,22 @@ export function GoogleSheetsSyncModal({
                   {lang === 'en' ? 'Current sync summary:' : 'Riepilogo sincronizzazione:'}
                 </span>{' '}
                 <span className="font-mono text-slate-300">
-                  {aggregateSkipped} vecchi
+                  {aggregateSkipped} invariati
                 </span>{' '}
-                <span className="text-slate-500">+</span>{' '}
+                <span className="text-slate-500">·</span>{' '}
+                <span className="font-mono font-semibold text-amber-400">
+                  {aggregateUpdated} aggiornati
+                </span>{' '}
+                <span className="text-slate-500">·</span>{' '}
                 <span className="font-mono font-semibold text-emerald-400">
                   {aggregateAdded} nuovi
                 </span>
               </div>
-              {aggregateAdded > 0 ? (
+              {aggregateAdded + aggregateUpdated > 0 ? (
                 <span className="rounded border border-sky-500/35 bg-sky-500/10 px-2 py-0.5 font-mono text-[10px] text-sky-300">
-                  Filtro Dashboard &quot;Show Last Synced ({aggregateAdded})&quot; attivo
+                  {aggregateAdded > 0
+                    ? `Filtro Dashboard "Show Last Synced (${aggregateAdded + aggregateUpdated})" attivo`
+                    : `${aggregateUpdated} trade aggiornati`}
                 </span>
               ) : null}
             </div>
