@@ -515,6 +515,7 @@ export function App() {
 
           cloudIdsRef.current = new Set(cloudTrades.map((tr) => tr.id));
           const { bt, lv } = splitTradesByCategory(cloudTrades);
+
           setBacktestTrades(bt);
           setLiveTrades(lv);
           setCloudSyncStatus('synced');
@@ -1196,28 +1197,6 @@ export function App() {
       throw new Error('Devi essere autenticato per salvare su Firebase.');
     }
 
-    if (saved.category === 'missed') {
-      const isExistingMissed = missedCloudIdsRef.current.has(saved.id);
-      await upsertMissedTradeInFirestore(firebaseUser.uid, saved, isExistingMissed);
-      missedCloudIdsRef.current.add(saved.id);
-      if (
-        previousCategory &&
-        previousCategory !== 'missed' &&
-        cloudIdsRef.current.has(saved.id)
-      ) {
-        await deleteTradeInFirestore(firebaseUser.uid, saved.id);
-        cloudIdsRef.current.delete(saved.id);
-      }
-    } else {
-      const isExistingInCloud = cloudIdsRef.current.has(saved.id);
-      await upsertTradeInFirestore(firebaseUser.uid, saved, isExistingInCloud);
-      cloudIdsRef.current.add(saved.id);
-      if (previousCategory === 'missed' && missedCloudIdsRef.current.has(saved.id)) {
-        await deleteMissedTradeInFirestore(firebaseUser.uid, saved.id);
-        missedCloudIdsRef.current.delete(saved.id);
-      }
-    }
-
     let nextBt = backtestTrades;
     let nextLive = liveTrades;
     let nextMissed = missedTrades;
@@ -1243,6 +1222,28 @@ export function App() {
       nextLive = upsert(nextLive);
     } else {
       nextMissed = upsert(nextMissed);
+    }
+
+    if (saved.category === 'missed') {
+      const isExistingMissed = missedCloudIdsRef.current.has(saved.id);
+      await upsertMissedTradeInFirestore(firebaseUser.uid, saved, isExistingMissed);
+      missedCloudIdsRef.current.add(saved.id);
+      if (
+        previousCategory &&
+        previousCategory !== 'missed' &&
+        cloudIdsRef.current.has(saved.id)
+      ) {
+        await deleteTradeInFirestore(firebaseUser.uid, saved.id);
+        cloudIdsRef.current.delete(saved.id);
+      }
+    } else {
+      const isExistingInCloud = cloudIdsRef.current.has(saved.id);
+      await upsertTradeInFirestore(firebaseUser.uid, saved, isExistingInCloud);
+      cloudIdsRef.current.add(saved.id);
+      if (previousCategory === 'missed' && missedCloudIdsRef.current.has(saved.id)) {
+        await deleteMissedTradeInFirestore(firebaseUser.uid, saved.id);
+        missedCloudIdsRef.current.delete(saved.id);
+      }
     }
 
     setBacktestTrades(nextBt);
@@ -1339,10 +1340,11 @@ export function App() {
       return;
     }
 
-    const { addedTrades, updatedTrades, unchangedCount } = upsertImportedTrades(
-      existingPool,
-      imported,
-    );
+    const {
+      addedTrades,
+      updatedTrades,
+      unchangedCount,
+    } = upsertImportedTrades(existingPool, imported);
 
     const addedToSync = normalizeImportedCategory(addedTrades, importCategory);
     const updatedToSync = normalizeImportedCategory(updatedTrades, importCategory);
@@ -1508,7 +1510,11 @@ export function App() {
       fetched.trades,
       source.category,
     );
-    const { addedTrades, updatedTrades, unchangedCount } = upsertImportedTrades(
+    const {
+      addedTrades,
+      updatedTrades,
+      unchangedCount,
+    } = upsertImportedTrades(
       existingPoolByCategory[source.category],
       incomingNormalized,
     );
@@ -1616,14 +1622,10 @@ export function App() {
       );
 
       if (addedBt.length > 0 || updatedBt.length > 0) {
-        setBacktestTrades((prev) =>
-          mergeUpsertedTrades(prev, addedBt, updatedBt),
-        );
+        setBacktestTrades([...existingPoolByCategory.backtest]);
       }
       if (addedLive.length > 0 || updatedLive.length > 0) {
-        setLiveTrades((prev) =>
-          mergeUpsertedTrades(prev, addedLive, updatedLive),
-        );
+        setLiveTrades([...existingPoolByCategory.live]);
       }
       if (addedMissed.length > 0 || updatedMissed.length > 0) {
         setMissedTrades((prev) =>
@@ -1736,14 +1738,10 @@ export function App() {
     }
 
     if (allAddedBt.length > 0 || allUpdatedBt.length > 0) {
-      setBacktestTrades((prev) =>
-        mergeUpsertedTrades(prev, allAddedBt, allUpdatedBt),
-      );
+      setBacktestTrades([...existingPoolByCategory.backtest]);
     }
     if (allAddedLive.length > 0 || allUpdatedLive.length > 0) {
-      setLiveTrades((prev) =>
-        mergeUpsertedTrades(prev, allAddedLive, allUpdatedLive),
-      );
+      setLiveTrades([...existingPoolByCategory.live]);
     }
     if (allAddedMissed.length > 0 || allUpdatedMissed.length > 0) {
       setMissedTrades((prev) =>
@@ -3863,6 +3861,7 @@ export function App() {
               category="backtest"
               t={t}
               emptyMessage={t.journal.emptyBacktest}
+              showProgressiveR={assetFilter !== 'ALL'}
               highlightedTradeIds={
                 focusedMistakeFilter?.category === 'backtest'
                   ? focusedMistakeFilter.tradeIds
@@ -4067,6 +4066,7 @@ export function App() {
               category="live"
               t={t}
               emptyMessage={t.journal.emptyLive}
+              showProgressiveR={assetFilter !== 'ALL'}
               highlightedTradeIds={
                 focusedMistakeFilter?.category === 'live'
                   ? focusedMistakeFilter.tradeIds
@@ -4280,6 +4280,7 @@ export function App() {
               category="missed"
               t={t}
               emptyMessage={t.journal.emptyMissed}
+              showProgressiveR={assetFilter !== 'ALL'}
               highlightedTradeIds={
                 focusedMistakeFilter?.category === 'missed'
                   ? focusedMistakeFilter.tradeIds

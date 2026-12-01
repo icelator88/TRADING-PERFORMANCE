@@ -11,11 +11,11 @@ import {
 } from '../types/trading';
 import {
   generateTradeId,
+  isProgressiveRColumnKey,
   normalizeOutcome,
   normalizeSetupName,
   roundTo,
   runRowCalculationEngine,
-  sortTradesChronologically,
 } from './calculations';
 
 if (typeof pdfWorkerUrl === 'string') {
@@ -607,6 +607,7 @@ function buildStableExtraColumnsMap(
   Object.keys(extra)
     .sort()
     .forEach((k) => {
+      if (isProgressiveRColumnKey(k)) return;
       const val = String(extra[k] ?? '').trim();
       if (val) out[k] = val;
     });
@@ -1265,8 +1266,6 @@ function rowsMatrixToParsedSheet(
 
     const rVal = parseNumericRCell(row[activeCols.netR]);
     const rrMaxVal = parseNumericRCell(row[activeCols.rrMax]);
-    const rawRProgText = activeCols.rProg >= 0 ? String(row[activeCols.rProg] ?? '').trim() : '';
-    const rProgVal = activeCols.rProg >= 0 ? parseNumericRCell(row[activeCols.rProg]) : null;
 
     const stackedStrategy =
       STACKED_BLOCK_SETUPS[effectiveBlockIndex] ??
@@ -1357,8 +1356,7 @@ function rowsMatrixToParsedSheet(
       ESITO: esitoTrimmed.toUpperCase(),
       R: String(rVal !== null ? rVal : 0),
       'RR MAX': rrMaxVal !== null ? String(rrMaxVal) : '',
-      'R PROGRESSIVI':
-        rProgVal !== null ? String(roundTo(rProgVal, 2)) : rawRProgText,
+      'R PROGRESSIVI': '',
       LINK: resolvedLink,
       __blockSetup: assignedStrategy,
       __rowIndex: String(r + 1),
@@ -1653,7 +1651,7 @@ export function buildTradesFromSheet(
       const target = mapping[h] ?? 'ignore';
       const val = (rawRow[h] ?? '').trim();
       if (target === 'ignore') {
-        if (val) extraColumns[h] = val;
+        if (val && !isProgressiveRColumnKey(h)) extraColumns[h] = val;
       } else {
         fieldValues[target] = val;
       }
@@ -1763,48 +1761,6 @@ export function buildTradesFromSheet(
     };
 
     trades.push(runRowCalculationEngine(base));
-  });
-
-  // Preserve original 'R PROGRESSIVI' from the file if present; otherwise compute dynamically
-  // as a chronological cumulative sum of '# R' (oldest to newest) per strategy setup.
-  const isProgressiveHeaderKey = (k: string): boolean => {
-    const norm = k.trim().toUpperCase().replace(/\s+/g, ' ');
-    return (
-      norm === 'R PROGRESSIVI' ||
-      norm === 'R PROGRESS' ||
-      norm === 'R PROGRESSIVO' ||
-      norm === 'PROGRESSIVE R' ||
-      norm === 'R PROGR' ||
-      norm === 'CUMULATIVE R' ||
-      norm === 'CUMULATIVE # R' ||
-      norm === '# R PROGRESSIVI'
-    );
-  };
-
-  const tradesBySetup = new Map<string, TradeRecord[]>();
-  trades.forEach((tr) => {
-    const key = tr.setup || 'S1';
-    const list = tradesBySetup.get(key) ?? [];
-    list.push(tr);
-    tradesBySetup.set(key, list);
-  });
-
-  tradesBySetup.forEach((groupTrades) => {
-    const chronological = sortTradesChronologically(groupTrades);
-    let cumulativeR = 0;
-    chronological.forEach((tr) => {
-      cumulativeR = roundTo(cumulativeR + (Number.isFinite(tr.netR) ? tr.netR : 0), 2);
-      const existingEntries = tr.extraColumns ? Object.entries(tr.extraColumns) : [];
-      const hasOriginalRProg = existingEntries.some(
-        ([k, v]) => isProgressiveHeaderKey(k) && String(v ?? '').trim().length > 0,
-      );
-      if (!hasOriginalRProg) {
-        tr.extraColumns = {
-          ...(tr.extraColumns ?? {}),
-          'R PROGRESSIVI': String(cumulativeR),
-        };
-      }
-    });
   });
 
   return trades;

@@ -24,6 +24,7 @@ import type {
   TradeRecord,
 } from '../types/trading';
 import {
+  isProgressiveRColumnKey,
   normalizeOutcome,
   normalizeSetupName,
   roundTo,
@@ -231,7 +232,13 @@ function buildSanitizedExtraColumns(
 ): Record<string, string> | undefined {
   if (!extra || typeof extra !== 'object') return undefined;
   const entries = Object.entries(extra)
-    .filter(([k, v]) => k.trim().length > 0 && typeof v === 'string' && v.trim().length > 0)
+    .filter(
+      ([k, v]) =>
+        k.trim().length > 0 &&
+        !isProgressiveRColumnKey(k) &&
+        typeof v === 'string' &&
+        v.trim().length > 0,
+    )
     .slice(0, 20);
   if (entries.length === 0) return undefined;
   const out: Record<string, string> = {};
@@ -409,7 +416,7 @@ function docToTradeRecord(
     tradingViewUrl: typeof data.tradingViewUrl === 'string' ? data.tradingViewUrl : '',
     extraColumns:
       data.extraColumns && typeof data.extraColumns === 'object' && !Array.isArray(data.extraColumns)
-        ? (data.extraColumns as Record<string, string>)
+        ? buildSanitizedExtraColumns(data.extraColumns as Record<string, string>)
         : undefined,
     createdAt:
       typeof data.clientCreatedAt === 'number'

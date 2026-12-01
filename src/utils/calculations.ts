@@ -197,8 +197,24 @@ export function sortTradesChronologically(trades: TradeRecord[]): TradeRecord[] 
     const ta = a.entryTime || '';
     const tb = b.entryTime || '';
     if (ta !== tb) return ta.localeCompare(tb);
-    return a.createdAt - b.createdAt;
+    const createdDiff = a.createdAt - b.createdAt;
+    if (createdDiff !== 0) return createdDiff;
+    return a.id.localeCompare(b.id);
   });
+}
+
+export function isProgressiveRColumnKey(key: string): boolean {
+  const norm = key.trim().toUpperCase().replace(/\s+/g, ' ');
+  return (
+    norm === 'R PROGRESSIVI' ||
+    norm === 'R PROGRESS' ||
+    norm === 'R PROGRESSIVO' ||
+    norm === 'PROGRESSIVE R' ||
+    norm === 'R PROGR' ||
+    norm === 'CUMULATIVE R' ||
+    norm === 'CUMULATIVE # R' ||
+    norm === '# R PROGRESSIVI'
+  );
 }
 
 export function calculatePerformanceStats(trades: TradeRecord[]): PerformanceStats {

@@ -6,6 +6,7 @@ import {
   formatDisplayDate,
   formatPct,
   formatR,
+  isProgressiveRColumnKey,
   roundTo,
   sortTradesChronologically,
 } from '../utils/calculations';
@@ -15,6 +16,7 @@ interface TradeTableProps {
   category: TradeCategory;
   t: TranslationSet;
   emptyMessage: string;
+  showProgressiveR?: boolean;
   highlightedTradeIds?: string[];
   highlightDate?: string | null;
   onAddFirst: () => void;
@@ -28,6 +30,7 @@ export function TradeTable({
   category,
   t,
   emptyMessage,
+  showProgressiveR = false,
   highlightedTradeIds,
   highlightDate,
   onAddFirst,
@@ -56,44 +59,32 @@ export function TradeTable({
 
   const highlightSignature = `${highlightDate ?? ''}|${(highlightedTradeIds ?? []).join(',')}`;
 
-  const isProgressiveRKey = (key: string): boolean => {
-    const norm = key.trim().toUpperCase().replace(/\s+/g, ' ');
-    return (
-      norm === 'R PROGRESSIVI' ||
-      norm === 'R PROGRESS' ||
-      norm === 'PROGRESSIVE R' ||
-      norm === 'R PROGR' ||
-      norm === 'R PROGRESSIVO' ||
-      norm === 'CUMULATIVE R' ||
-      norm === 'CUMULATIVE # R' ||
-      norm === '# R PROGRESSIVI'
-    );
-  };
-
-  // Discover dynamic extra column keys present across visible rows, ensuring R PROGRESSIVI is included
+  // Discover dynamic extra column keys present across visible rows, ignoring any imported/legacy R PROGRESSIVI
   const extraKeys = useMemo(() => {
-    const keys = Array.from(
+    return Array.from(
       new Set(
-        ordered.flatMap((tr) => (tr.extraColumns ? Object.keys(tr.extraColumns) : [])),
+        ordered.flatMap((tr) =>
+          tr.extraColumns
+            ? Object.keys(tr.extraColumns).filter((k) => !isProgressiveRColumnKey(k))
+            : [],
+        ),
       ),
     );
-    if (ordered.length > 0 && !keys.some(isProgressiveRKey)) {
-      keys.push('R PROGRESSIVI');
-    }
-    return keys;
   }, [ordered]);
 
-  // Chronological cumulative sum of # R (oldest to newest) as fallback for R PROGRESSIVI
+  // Dynamic chronological cumulative sum of # R from oldest to newest (only when a single asset is filtered)
   const cumulativeRById = useMemo(() => {
     const map = new Map<string, number>();
+    if (!showProgressiveR) return map;
     const chronological = sortTradesChronologically(trades);
     let running = 0;
     for (const tr of chronological) {
-      running = roundTo(running + (Number.isFinite(tr.netR) ? tr.netR : 0), 2);
+      const delta = Number.isFinite(tr.netR) ? tr.netR : 0;
+      running = roundTo(running + delta, 2);
       map.set(tr.id, running);
     }
     return map;
-  }, [trades]);
+  }, [trades, showProgressiveR]);
 
   const updateScrollButtons = useCallback(() => {
     const tableEl = tableScrollRef.current;
@@ -150,7 +141,7 @@ export function TradeTable({
       observer?.disconnect();
       window.removeEventListener('resize', syncDimensions);
     };
-  }, [ordered.length, extraKeys.length, category, syncDimensions]);
+  }, [ordered.length, extraKeys.length, showProgressiveR, category, syncDimensions]);
 
   const handleTopScroll = () => {
     if (syncSourceRef.current === 'table') return;
@@ -296,6 +287,9 @@ export function TradeTable({
               {category === 'missed' ? (
                 <th className="px-3.5 py-3 whitespace-nowrap">{t.table.missedReason}</th>
               ) : null}
+              {showProgressiveR ? (
+                <th className="px-3.5 py-3 text-right whitespace-nowrap">R PROGRESSIVI</th>
+              ) : null}
               {extraKeys.map((k) => (
                 <th key={k} className="px-3.5 py-3 whitespace-nowrap">
                   {k}
@@ -383,27 +377,33 @@ export function TradeTable({
                       {trade.missedReason || '—'}
                     </td>
                   ) : null}
+                  {showProgressiveR ? (
+                    (() => {
+                      const progVal = cumulativeRById.get(trade.id) ?? 0;
+                      const progColor =
+                        progVal > 0
+                          ? 'text-emerald-400'
+                          : progVal < 0
+                            ? 'text-rose-400'
+                            : 'text-slate-300';
+                      return (
+                        <td
+                          className={`px-3.5 py-2 text-right font-mono font-semibold ${progColor} tabular-nums whitespace-nowrap`}
+                        >
+                          {formatR(progVal)}
+                        </td>
+                      );
+                    })()
+                  ) : null}
                   {extraKeys.map((k) => {
                     const rawExtra = trade.extraColumns?.[k]?.trim() ?? '';
-                    const isProgCol = isProgressiveRKey(k);
-                    const computedProg = isProgCol
-                      ? cumulativeRById.get(trade.id) ?? 0
-                      : null;
-                    const displayVal = rawExtra
-                      ? rawExtra
-                      : isProgCol && computedProg !== null
-                        ? formatR(computedProg)
-                        : '—';
-
                     return (
                       <td
                         key={k}
-                        className={`max-w-[140px] truncate px-3.5 py-2 ${
-                          isProgCol ? 'text-right font-mono tabular-nums text-slate-200' : 'text-slate-300'
-                        }`}
-                        title={rawExtra || (isProgCol && computedProg !== null ? formatR(computedProg) : '')}
+                        className="max-w-[140px] truncate px-3.5 py-2 text-slate-300"
+                        title={rawExtra}
                       >
-                        {displayVal}
+                        {rawExtra || '—'}
                       </td>
                     );
                   })}
