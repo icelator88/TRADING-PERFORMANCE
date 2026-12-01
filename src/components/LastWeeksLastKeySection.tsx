@@ -599,16 +599,26 @@ export function LastWeeksLastKeySection({
   data,
   lang,
 }: LastWeeksLastKeySectionProps) {
-  const [expandedWeek, setExpandedWeek] = useState<'w1' | 'w2' | null>(null);
+  const [expandedWeek, setExpandedWeek] = useState<'w1' | 'w2' | 'current' | null>(null);
   const [previewImage, setPreviewImage] = useState<{
     src: string;
     label: string;
   } | null>(null);
 
   const activePair =
-    expandedWeek === 'w1' ? data.w1 : expandedWeek === 'w2' ? data.w2 : null;
+    expandedWeek === 'w1'
+      ? data.w1
+      : expandedWeek === 'w2'
+        ? data.w2
+        : expandedWeek === 'current'
+          ? data.currentWeek
+          : null;
   const activeTitle =
-    expandedWeek === 'w1' ? 'Last Week (W-1)' : 'Previous Week (W-2)';
+    expandedWeek === 'w1'
+      ? 'Last Week (W-1)'
+      : expandedWeek === 'w2'
+        ? 'Previous Week (W-2)'
+        : 'Current Week';
 
   const weekDiffs = useMemo(() => {
     if (!activePair) {
@@ -638,7 +648,7 @@ export function LastWeeksLastKeySection({
         </span>
       </div>
 
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <WeekComparisonCard
           title="Last Week (W-1)"
           pair={data.w1}
@@ -654,6 +664,15 @@ export function LastWeeksLastKeySection({
           isExpanded={expandedWeek === 'w2'}
           onToggle={() =>
             setExpandedWeek((prev) => (prev === 'w2' ? null : 'w2'))
+          }
+          lang={lang}
+        />
+        <WeekComparisonCard
+          title="Current Week"
+          pair={data.currentWeek}
+          isExpanded={expandedWeek === 'current'}
+          onToggle={() =>
+            setExpandedWeek((prev) => (prev === 'current' ? null : 'current'))
           }
           lang={lang}
         />

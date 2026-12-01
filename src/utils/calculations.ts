@@ -823,6 +823,7 @@ export interface PropKeyMethodResult {
 }
 
 export interface LastWeeksLastKeyResult {
+  currentWeek: WeekComparisonPair | null;
   w1: WeekComparisonPair | null;
   w2: WeekComparisonPair | null;
   propKeyMethod: PropKeyMethodResult;
@@ -1045,7 +1046,10 @@ export function calculateLastWeeksAndLastKey(
     };
   };
 
+  const currentWeekStart = todayBounds?.weekStart ?? null;
+
   return {
+    currentWeek: buildPair(currentWeekStart),
     w1: buildPair(w1Start),
     w2: buildPair(w2Start),
     propKeyMethod: computePropKeyMethod(
