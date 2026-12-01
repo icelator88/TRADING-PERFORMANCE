@@ -349,9 +349,6 @@ function buildTradePayload(
   assignOptionalNum('entryPrice', trade.entryPrice, 0, 100000000);
   assignOptionalNum('slPrice', trade.slPrice, 0, 100000000);
   assignOptionalNum('tpPrice', trade.tpPrice, 0, 100000000);
-  assignOptionalNum('slPips', trade.slPips, 0, 1000000);
-  assignOptionalNum('tpPips', trade.tpPips, 0, 1000000);
-  assignOptionalNum('targetRR', trade.targetRR, -1000, 10000);
   assignOptionalNum('rrMax', trade.rrMax, -1000, 10000);
 
   const extra = buildSanitizedExtraColumns(trade.extraColumns);
@@ -397,9 +394,6 @@ function docToTradeRecord(
     entryPrice: typeof data.entryPrice === 'number' ? data.entryPrice : null,
     slPrice: typeof data.slPrice === 'number' ? data.slPrice : null,
     tpPrice: typeof data.tpPrice === 'number' ? data.tpPrice : null,
-    slPips: typeof data.slPips === 'number' ? data.slPips : null,
-    tpPips: typeof data.tpPips === 'number' ? data.tpPips : null,
-    targetRR: typeof data.targetRR === 'number' ? data.targetRR : null,
     outcome: normalizeOutcome(
       String(data.outcome ?? 'BE'),
       typeof data.netR === 'number' ? data.netR : null,

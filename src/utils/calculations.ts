@@ -15,43 +15,6 @@ import {
   type WeeklyAssetSummary,
 } from '../types/trading';
 
-export function getPipMultiplier(asset: string): number {
-  const norm = asset.trim().toUpperCase().replace(/[^A-Z0-9/]/g, '');
-  if (!norm) return 10000;
-
-  // Metals: XAU/USD, GOLD, XAG/USD
-  if (norm.includes('XAU') || norm.includes('GOLD') || norm.includes('XAG') || norm.includes('SILVER')) {
-    return 10;
-  }
-
-  // Indices & Crypto: US30, NAS100, NASDAQ, SPX500, US500, DAX, DE40, UK100, BTC, ETH
-  if (
-    norm.includes('US30') ||
-    norm.includes('DOW') ||
-    norm.includes('NAS') ||
-    norm.includes('NDX') ||
-    norm.includes('SPX') ||
-    norm.includes('US500') ||
-    norm.includes('DAX') ||
-    norm.includes('DE40') ||
-    norm.includes('GER') ||
-    norm.includes('UK100') ||
-    norm.includes('BTC') ||
-    norm.includes('ETH') ||
-    norm.includes('SOL')
-  ) {
-    return 1;
-  }
-
-  // JPY pairs: AUD/JPY, CHF/JPY, USD/JPY, EUR/JPY, GBP/JPY, etc.
-  if (norm.includes('JPY')) {
-    return 100;
-  }
-
-  // Standard Forex pairs (EUR/USD, CAD/CHF, GBP/USD, etc.)
-  return 10000;
-}
-
 export function roundTo(value: number, decimals = 2): number {
   if (!Number.isFinite(value)) return 0;
   const factor = Math.pow(10, decimals);
@@ -61,8 +24,6 @@ export function roundTo(value: number, decimals = 2): number {
 /**
  * Runs the automatic calculation engine on a single trade row:
  * - Bias from Entry vs SL (LONG if Entry > SL; SHORT if Entry < SL)
- * - SL Pips & TP Pips using asset pip multiplier
- * - Target RR = TP Pips / SL Pips
  * - Net Return (%) = # R * Risk %
  * Preserves existing # R, RR Max, and Outcome if Entry/SL/TP are absent.
  */
@@ -81,31 +42,13 @@ export function runRowCalculationEngine(trade: TradeRecord): TradeRecord {
       : null;
 
   let bias: BiasType = trade.bias === 'SHORT' ? 'SHORT' : 'LONG';
-  let slPips: number | null = trade.slPips ?? null;
-  let tpPips: number | null = trade.tpPips ?? null;
-  let targetRR: number | null = trade.targetRR ?? null;
-
-  const mult = getPipMultiplier(trade.asset);
 
   if (entry !== null && sl !== null && entry !== sl) {
     bias = entry > sl ? 'LONG' : 'SHORT';
-    slPips = roundTo(Math.abs(entry - sl) * mult, 1);
-
-    if (tp !== null) {
-      tpPips = roundTo(Math.abs(tp - entry) * mult, 1);
-      if (slPips > 0) {
-        targetRR = roundTo(tpPips / slPips, 2);
-      }
-    }
-  } else if (entry !== null && tp !== null) {
-    tpPips = roundTo(Math.abs(tp - entry) * mult, 1);
   }
 
   let netR = Number.isFinite(trade.netR) ? roundTo(trade.netR, 2) : 0;
-  // If row came with TP outcome and calculated targetRR but netR was 0 / missing, derive safely
-  if ((trade.netR === undefined || trade.netR === null) && trade.outcome === 'TP' && targetRR) {
-    netR = targetRR;
-  } else if ((trade.netR === undefined || trade.netR === null) && trade.outcome === 'STOP LOSS') {
+  if ((trade.netR === undefined || trade.netR === null) && trade.outcome === 'STOP LOSS') {
     netR = -1;
   }
 
@@ -118,9 +61,6 @@ export function runRowCalculationEngine(trade: TradeRecord): TradeRecord {
     entryPrice: entry,
     slPrice: sl,
     tpPrice: tp,
-    slPips,
-    tpPips,
-    targetRR,
     netR,
     riskPct,
     netReturnPct,

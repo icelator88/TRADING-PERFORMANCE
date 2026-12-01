@@ -15,6 +15,7 @@ import {
   normalizeSetupName,
   roundTo,
   runRowCalculationEngine,
+  sortTradesChronologically,
 } from './calculations';
 
 if (typeof pdfWorkerUrl === 'string') {
@@ -647,9 +648,6 @@ function areTradesEquivalentForUpsert(a: TradeRecord, b: TradeRecord): boolean {
   if (!areOptionalNumbersEqual(a.entryPrice, b.entryPrice, 0.000001)) return false;
   if (!areOptionalNumbersEqual(a.slPrice, b.slPrice, 0.000001)) return false;
   if (!areOptionalNumbersEqual(a.tpPrice, b.tpPrice, 0.000001)) return false;
-  if (!areOptionalNumbersEqual(a.slPips, b.slPips)) return false;
-  if (!areOptionalNumbersEqual(a.tpPips, b.tpPips)) return false;
-  if (!areOptionalNumbersEqual(a.targetRR, b.targetRR)) return false;
   if ((a.missedReason ?? '').trim() !== (b.missedReason ?? '').trim()) return false;
   if ((a.notes ?? '').trim() !== (b.notes ?? '').trim()) return false;
   if ((a.tradingViewUrl ?? '').trim() !== (b.tradingViewUrl ?? '').trim()) return false;
@@ -695,9 +693,6 @@ export function mergeImportedTradeWithExisting(
     entryPrice: incoming.entryPrice ?? null,
     slPrice: incoming.slPrice ?? null,
     tpPrice: incoming.tpPrice ?? null,
-    slPips: incoming.slPips ?? null,
-    tpPips: incoming.tpPips ?? null,
-    targetRR: incoming.targetRR ?? null,
     outcome: incoming.outcome,
     netR: Number.isFinite(incoming.netR) ? roundTo(incoming.netR, 2) : 0,
     rrMax: incoming.rrMax ?? null,
@@ -1027,7 +1022,14 @@ function resolveHeaderColumns(row: unknown[]): {
       matchedNamedCount++;
       maxIdx = Math.max(maxIdx, idx);
     } else if (
-      (label === 'R PROGRESS' || label === 'R PROGRESSIVI' || label === 'PROGRESSIVE R' || label === 'R PROGR') &&
+      (label === 'R PROGRESS' ||
+        label === 'R PROGRESSIVI' ||
+        label === 'R PROGRESSIVO' ||
+        label === 'PROGRESSIVE R' ||
+        label === 'R PROGR' ||
+        label === 'CUMULATIVE R' ||
+        label === 'CUMULATIVE # R' ||
+        label === '# R PROGRESSIVI') &&
       detected.rProg === undefined
     ) {
       detected.rProg = idx;
@@ -1084,6 +1086,16 @@ function resolveHeaderColumns(row: unknown[]): {
 
   if (matchedNamedCount >= 3 && (detected.date !== undefined || detected.outcome !== undefined)) {
     const baseCol = detected.date ?? 0;
+    const defaultRProgCol = baseCol + 10;
+    const slotTakenByAnotherCol =
+      detected.link === defaultRProgCol ||
+      (detected.link !== undefined && detected.link <= defaultRProgCol) ||
+      detected.asset === defaultRProgCol ||
+      detected.setup === defaultRProgCol ||
+      detected.riskPct === defaultRProgCol ||
+      detected.netReturnPct === defaultRProgCol ||
+      detected.rrMax === defaultRProgCol;
+
     return {
       isHeader: true,
       cols: {
@@ -1097,7 +1109,7 @@ function resolveHeaderColumns(row: unknown[]): {
         outcome: detected.outcome ?? baseCol + 7,
         netR: detected.netR ?? baseCol + 8,
         rrMax: detected.rrMax ?? baseCol + 9,
-        rProg: detected.rProg ?? baseCol + 10,
+        rProg: detected.rProg !== undefined ? detected.rProg : slotTakenByAnotherCol ? -1 : defaultRProgCol,
         link: detected.link ?? Math.max(maxIdx + 1, baseCol + 11),
         asset: detected.asset,
         setup: detected.setup,
@@ -1253,7 +1265,8 @@ function rowsMatrixToParsedSheet(
 
     const rVal = parseNumericRCell(row[activeCols.netR]);
     const rrMaxVal = parseNumericRCell(row[activeCols.rrMax]);
-    const rProgVal = parseNumericRCell(row[activeCols.rProg]);
+    const rawRProgText = activeCols.rProg >= 0 ? String(row[activeCols.rProg] ?? '').trim() : '';
+    const rProgVal = activeCols.rProg >= 0 ? parseNumericRCell(row[activeCols.rProg]) : null;
 
     const stackedStrategy =
       STACKED_BLOCK_SETUPS[effectiveBlockIndex] ??
@@ -1302,7 +1315,11 @@ function rowsMatrixToParsedSheet(
     } else if (isHttpUrl(linkColText)) {
       resolvedLink = linkColText;
     } else {
-      const scanStart = Math.max(activeCols.rProg + 1, activeCols.rrMax + 1, activeCols.link);
+      const scanStart = Math.max(
+        activeCols.rProg >= 0 ? activeCols.rProg + 1 : 0,
+        activeCols.rrMax + 1,
+        activeCols.link,
+      );
       for (let c = scanStart; c < row.length; c++) {
         const href = hyperlinksByRowCol?.get(`${r}:${c}`) ?? '';
         const cellText = String(row[c] ?? '').trim();
@@ -1341,7 +1358,7 @@ function rowsMatrixToParsedSheet(
       R: String(rVal !== null ? rVal : 0),
       'RR MAX': rrMaxVal !== null ? String(rrMaxVal) : '',
       'R PROGRESSIVI':
-        rProgVal !== null ? String(rProgVal) : String(row[activeCols.rProg] ?? '').trim(),
+        rProgVal !== null ? String(roundTo(rProgVal, 2)) : rawRProgText,
       LINK: resolvedLink,
       __blockSetup: assignedStrategy,
       __rowIndex: String(r + 1),
@@ -1748,6 +1765,48 @@ export function buildTradesFromSheet(
     trades.push(runRowCalculationEngine(base));
   });
 
+  // Preserve original 'R PROGRESSIVI' from the file if present; otherwise compute dynamically
+  // as a chronological cumulative sum of '# R' (oldest to newest) per strategy setup.
+  const isProgressiveHeaderKey = (k: string): boolean => {
+    const norm = k.trim().toUpperCase().replace(/\s+/g, ' ');
+    return (
+      norm === 'R PROGRESSIVI' ||
+      norm === 'R PROGRESS' ||
+      norm === 'R PROGRESSIVO' ||
+      norm === 'PROGRESSIVE R' ||
+      norm === 'R PROGR' ||
+      norm === 'CUMULATIVE R' ||
+      norm === 'CUMULATIVE # R' ||
+      norm === '# R PROGRESSIVI'
+    );
+  };
+
+  const tradesBySetup = new Map<string, TradeRecord[]>();
+  trades.forEach((tr) => {
+    const key = tr.setup || 'S1';
+    const list = tradesBySetup.get(key) ?? [];
+    list.push(tr);
+    tradesBySetup.set(key, list);
+  });
+
+  tradesBySetup.forEach((groupTrades) => {
+    const chronological = sortTradesChronologically(groupTrades);
+    let cumulativeR = 0;
+    chronological.forEach((tr) => {
+      cumulativeR = roundTo(cumulativeR + (Number.isFinite(tr.netR) ? tr.netR : 0), 2);
+      const existingEntries = tr.extraColumns ? Object.entries(tr.extraColumns) : [];
+      const hasOriginalRProg = existingEntries.some(
+        ([k, v]) => isProgressiveHeaderKey(k) && String(v ?? '').trim().length > 0,
+      );
+      if (!hasOriginalRProg) {
+        tr.extraColumns = {
+          ...(tr.extraColumns ?? {}),
+          'R PROGRESSIVI': String(cumulativeR),
+        };
+      }
+    });
+  });
+
   return trades;
 }
 
@@ -1764,9 +1823,6 @@ export function exportTradesCsv(trades: TradeRecord[], filenamePrefix: string): 
     'Entry',
     'SL',
     'TP',
-    'SL Pips',
-    'TP Pips',
-    'Target RR',
     'Esito',
     'R:R Netto',
     'RR Max',
@@ -1798,9 +1854,6 @@ export function exportTradesCsv(trades: TradeRecord[], filenamePrefix: string): 
     t.entryPrice ?? '',
     t.slPrice ?? '',
     t.tpPrice ?? '',
-    t.slPips ?? '',
-    t.tpPips ?? '',
-    t.targetRR ?? '',
     t.outcome,
     t.netR.toFixed(2),
     t.rrMax ?? '',
@@ -1904,9 +1957,6 @@ function normalizeRestoredTrade(
     entryPrice: toFiniteOrNull(raw.entryPrice),
     slPrice: toFiniteOrNull(raw.slPrice),
     tpPrice: toFiniteOrNull(raw.tpPrice),
-    slPips: toFiniteOrNull(raw.slPips),
-    tpPips: toFiniteOrNull(raw.tpPips),
-    targetRR: toFiniteOrNull(raw.targetRR),
     outcome,
     netR,
     rrMax: toFiniteOrNull(raw.rrMax),

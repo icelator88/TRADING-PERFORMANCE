@@ -188,11 +188,7 @@ export function PeriodDiscrepancyPanel({
       const cur = Number(draftNetR);
       if (!Number.isFinite(cur) || cur <= 0) {
         const fallbackTp =
-          row.btTrade && row.btTrade.netR > 0
-            ? row.btTrade.netR
-            : row.liveTrade?.targetRR && row.liveTrade.targetRR > 0
-              ? row.liveTrade.targetRR
-              : 2;
+          row.btTrade && row.btTrade.netR > 0 ? row.btTrade.netR : 2;
         setDraftNetR(String(fallbackTp));
       }
     }

@@ -94,7 +94,6 @@ export interface TranslationSet {
     entry: string;
     sl: string;
     tp: string;
-    pips: string;
     risk: string;
     outcome: string;
     netR: string;
@@ -271,7 +270,6 @@ export const TRANSLATIONS: Record<Language, TranslationSet> = {
       entry: 'Entry',
       sl: 'SL',
       tp: 'TP',
-      pips: 'SL / TP Pips',
       risk: 'Risk %',
       outcome: 'Outcome',
       netR: '# R',
@@ -313,7 +311,7 @@ export const TRANSLATIONS: Record<Language, TranslationSet> = {
     },
     importer: {
       title: 'Import Trades (Excel / CSV / PDF)',
-      subtitle: 'Client-side parser with automatic pip multipliers, Bias, Target RR, and custom columns.',
+      subtitle: 'Client-side parser with automatic Bias, net return, progressive R, and custom columns.',
       dropPrompt: 'Drop an .xlsx, .xls, .csv, or .pdf file here, or click to browse',
       supportedFormats: 'Supports multi-sheet Excel, comma/semicolon CSV, European decimals (+4,00), and PDF tables.',
       selectSheet: 'Select Worksheet',
@@ -446,7 +444,6 @@ export const TRANSLATIONS: Record<Language, TranslationSet> = {
       entry: 'Entry',
       sl: 'SL',
       tp: 'TP',
-      pips: 'Pip SL / TP',
       risk: 'Rischio %',
       outcome: 'Esito',
       netR: '# R',
@@ -488,7 +485,7 @@ export const TRANSLATIONS: Record<Language, TranslationSet> = {
     },
     importer: {
       title: 'Importa File (Excel / CSV / PDF)',
-      subtitle: 'Parser locale con calcolo automatico pip, direzione, Target RR e colonne personalizzate.',
+      subtitle: 'Parser locale con calcolo automatico direzione, rendimento %, R progressivi e colonne personalizzate.',
       dropPrompt: 'Trascina qui un file .xlsx, .xls, .csv o .pdf oppure clicca per selezionarlo',
       supportedFormats: 'Supporta Excel multi-foglio, CSV con virgola/punto e virgola, decimali europei (+4,00) e tabelle PDF.',
       selectSheet: 'Seleziona Foglio',
@@ -621,7 +618,6 @@ export const TRANSLATIONS: Record<Language, TranslationSet> = {
       entry: 'Entrada',
       sl: 'SL',
       tp: 'TP',
-      pips: 'Pips SL / TP',
       risk: 'Riesgo %',
       outcome: 'Resultado',
       netR: '# R',
@@ -663,7 +659,7 @@ export const TRANSLATIONS: Record<Language, TranslationSet> = {
     },
     importer: {
       title: 'Importar Archivo (Excel / CSV / PDF)',
-      subtitle: 'Motor local con cálculo automático de pips, dirección, Target RR y columnas personalizadas.',
+      subtitle: 'Motor local con cálculo automático de dirección, retorno %, R progresivo y columnas personalizadas.',
       dropPrompt: 'Arrastra aquí un archivo .xlsx, .xls, .csv o .pdf o haz clic para seleccionarlo',
       supportedFormats: 'Soporta Excel multi-hoja, CSV con coma/punto y coma, decimales europeos (+4,00) y tablas PDF.',
       selectSheet: 'Seleccionar Hoja',

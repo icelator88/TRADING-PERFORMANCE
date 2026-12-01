@@ -6,6 +6,7 @@ import {
   formatDisplayDate,
   formatPct,
   formatR,
+  roundTo,
   sortTradesChronologically,
 } from '../utils/calculations';
 
@@ -55,16 +56,44 @@ export function TradeTable({
 
   const highlightSignature = `${highlightDate ?? ''}|${(highlightedTradeIds ?? []).join(',')}`;
 
-  // Discover dynamic extra column keys present across visible rows
-  const extraKeys = useMemo(
-    () =>
-      Array.from(
-        new Set(
-          ordered.flatMap((tr) => (tr.extraColumns ? Object.keys(tr.extraColumns) : [])),
-        ),
+  const isProgressiveRKey = (key: string): boolean => {
+    const norm = key.trim().toUpperCase().replace(/\s+/g, ' ');
+    return (
+      norm === 'R PROGRESSIVI' ||
+      norm === 'R PROGRESS' ||
+      norm === 'PROGRESSIVE R' ||
+      norm === 'R PROGR' ||
+      norm === 'R PROGRESSIVO' ||
+      norm === 'CUMULATIVE R' ||
+      norm === 'CUMULATIVE # R' ||
+      norm === '# R PROGRESSIVI'
+    );
+  };
+
+  // Discover dynamic extra column keys present across visible rows, ensuring R PROGRESSIVI is included
+  const extraKeys = useMemo(() => {
+    const keys = Array.from(
+      new Set(
+        ordered.flatMap((tr) => (tr.extraColumns ? Object.keys(tr.extraColumns) : [])),
       ),
-    [ordered],
-  );
+    );
+    if (ordered.length > 0 && !keys.some(isProgressiveRKey)) {
+      keys.push('R PROGRESSIVI');
+    }
+    return keys;
+  }, [ordered]);
+
+  // Chronological cumulative sum of # R (oldest to newest) as fallback for R PROGRESSIVI
+  const cumulativeRById = useMemo(() => {
+    const map = new Map<string, number>();
+    const chronological = sortTradesChronologically(trades);
+    let running = 0;
+    for (const tr of chronological) {
+      running = roundTo(running + (Number.isFinite(tr.netR) ? tr.netR : 0), 2);
+      map.set(tr.id, running);
+    }
+    return map;
+  }, [trades]);
 
   const updateScrollButtons = useCallback(() => {
     const tableEl = tableScrollRef.current;
@@ -259,7 +288,6 @@ export function TradeTable({
               <th className="px-3.5 py-3 whitespace-nowrap">{t.table.asset}</th>
               <th className="px-3.5 py-3 whitespace-nowrap">{t.table.setup}</th>
               <th className="px-3.5 py-3 whitespace-nowrap">{t.table.bias}</th>
-              <th className="px-3.5 py-3 text-right whitespace-nowrap">{t.table.pips}</th>
               <th className="px-3.5 py-3 text-right whitespace-nowrap">{t.table.risk}</th>
               <th className="px-3.5 py-3 whitespace-nowrap">{t.table.outcome}</th>
               <th className="px-3.5 py-3 text-right whitespace-nowrap">{t.table.netR}</th>
@@ -297,13 +325,6 @@ export function TradeTable({
                     ? 'text-rose-400'
                     : 'text-slate-300';
 
-              const pipsSummary =
-                trade.slPips != null && trade.tpPips != null
-                  ? `${trade.slPips} / ${trade.tpPips}${trade.targetRR != null ? ` (${trade.targetRR.toFixed(2)}R)` : ''}`
-                  : trade.targetRR != null
-                    ? `${trade.targetRR.toFixed(2)}R`
-                    : '—';
-
               const isHighlighted =
                 highlightedSet.has(trade.id) ||
                 (highlightedSet.size === 0 &&
@@ -339,9 +360,6 @@ export function TradeTable({
                     {trade.bias}
                   </td>
                   <td className="px-3.5 py-2 text-right font-mono text-slate-300 tabular-nums whitespace-nowrap">
-                    {pipsSummary}
-                  </td>
-                  <td className="px-3.5 py-2 text-right font-mono text-slate-300 tabular-nums whitespace-nowrap">
                     {trade.riskPct.toFixed(2)}%
                   </td>
                   <td className={`px-3.5 py-2 font-semibold ${outcomeColor} whitespace-nowrap`}>
@@ -365,15 +383,30 @@ export function TradeTable({
                       {trade.missedReason || '—'}
                     </td>
                   ) : null}
-                  {extraKeys.map((k) => (
-                    <td
-                      key={k}
-                      className="max-w-[140px] truncate px-3.5 py-2 text-slate-300"
-                      title={trade.extraColumns?.[k] ?? ''}
-                    >
-                      {trade.extraColumns?.[k] || '—'}
-                    </td>
-                  ))}
+                  {extraKeys.map((k) => {
+                    const rawExtra = trade.extraColumns?.[k]?.trim() ?? '';
+                    const isProgCol = isProgressiveRKey(k);
+                    const computedProg = isProgCol
+                      ? cumulativeRById.get(trade.id) ?? 0
+                      : null;
+                    const displayVal = rawExtra
+                      ? rawExtra
+                      : isProgCol && computedProg !== null
+                        ? formatR(computedProg)
+                        : '—';
+
+                    return (
+                      <td
+                        key={k}
+                        className={`max-w-[140px] truncate px-3.5 py-2 ${
+                          isProgCol ? 'text-right font-mono tabular-nums text-slate-200' : 'text-slate-300'
+                        }`}
+                        title={rawExtra || (isProgCol && computedProg !== null ? formatR(computedProg) : '')}
+                      >
+                        {displayVal}
+                      </td>
+                    );
+                  })}
                   <td
                     className="max-w-[220px] truncate px-3.5 py-2 text-slate-300"
                     title={trade.notes || ''}

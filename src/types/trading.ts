@@ -43,9 +43,6 @@ export interface TradeRecord {
   entryPrice?: number | null;
   slPrice?: number | null;
   tpPrice?: number | null;
-  slPips?: number | null;
-  tpPips?: number | null;
-  targetRR?: number | null;
   outcome: OutcomeType;
   netR: number; // # R realized (e.g. +2.5, -1.0, 0)
   rrMax?: number | null;

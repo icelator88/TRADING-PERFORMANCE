@@ -438,18 +438,6 @@ export function TradeModal({
             <span className="text-slate-400">{t.modal.autoCalcPreview}:</span>
             <div className="flex flex-wrap items-center gap-4 text-slate-200">
               <span>{previewRecord.bias}</span>
-              <span>
-                SL/TP:{' '}
-                {previewRecord.slPips != null
-                  ? `${previewRecord.slPips} / ${previewRecord.tpPips ?? '—'} pips`
-                  : '—'}
-              </span>
-              <span>
-                Target RR:{' '}
-                {previewRecord.targetRR != null
-                  ? previewRecord.targetRR.toFixed(2)
-                  : '—'}
-              </span>
               <span
                 className={
                   previewRecord.netR >= 0 ? 'text-emerald-400' : 'text-rose-400'
