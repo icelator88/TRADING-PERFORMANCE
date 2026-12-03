@@ -1433,11 +1433,28 @@ export function App() {
         : '';
 
     // Auto-detect and register any new asset names from imported CSV/Excel trades
+    const knownAssetsBefore = new Set(
+      [...backtestTrades, ...liveTrades]
+        .map((tr) => tr.asset.trim().toUpperCase())
+        .filter(Boolean),
+    );
     const detectedImportAssets = Array.from(
       new Set(imported.map((tr) => tr.asset.trim().toUpperCase()).filter(Boolean)),
     );
     if (detectedImportAssets.length > 0) {
-      registerCustomAssets(detectedImportAssets, false);
+      const newToActivate =
+        importCategory === 'missed'
+          ? []
+          : detectedImportAssets.filter((a) => !knownAssetsBefore.has(a));
+      const keepInactive = detectedImportAssets.filter(
+        (a) => !newToActivate.includes(a),
+      );
+      if (newToActivate.length > 0) {
+        registerCustomAssets(newToActivate, true);
+      }
+      if (keepInactive.length > 0) {
+        registerCustomAssets(keepInactive, false);
+      }
     }
 
     showToast(`${baseSummary}${details}`, 9000);
@@ -1446,7 +1463,7 @@ export function App() {
   const handleAddGoogleSheetSource = async (source: GoogleSheetSource) => {
     if (!firebaseUser) return;
     await saveGoogleSheetSourceInFirestore(firebaseUser.uid, source);
-    registerCustomAssets([source.asset], false);
+    registerCustomAssets([source.asset], true);
     showToast(`Collegamento ${source.asset} salvato su Firebase.`);
   };
 
@@ -1602,6 +1619,12 @@ export function App() {
   const handleSyncSingleGoogleSheet = async (
     source: GoogleSheetSource,
   ): Promise<AssetSyncOutcome> => {
+    const knownBacktestAssetsBefore = new Set(
+      backtestTrades.map((tr) => tr.asset.trim().toUpperCase()).filter(Boolean),
+    );
+    const knownLiveAssetsBefore = new Set(
+      liveTrades.map((tr) => tr.asset.trim().toUpperCase()).filter(Boolean),
+    );
     const existingPoolByCategory = buildCategoryPoolMap(
       firebaseUser ? [] : [...backtestTrades, ...liveTrades, ...missedTrades],
     );
@@ -1621,16 +1644,44 @@ export function App() {
         false,
       );
 
-      if (addedBt.length > 0 || updatedBt.length > 0) {
+      if (source.category === 'backtest' && (addedBt.length > 0 || updatedBt.length > 0 || firebaseUser)) {
         setBacktestTrades([...existingPoolByCategory.backtest]);
       }
-      if (addedLive.length > 0 || updatedLive.length > 0) {
+      if (source.category === 'live' && (addedLive.length > 0 || updatedLive.length > 0 || firebaseUser)) {
         setLiveTrades([...existingPoolByCategory.live]);
       }
       if (addedMissed.length > 0 || updatedMissed.length > 0) {
         setMissedTrades((prev) =>
           mergeUpsertedTrades(prev, addedMissed, updatedMissed),
         );
+      }
+
+      const newlyActiveAssets = new Set<string>();
+      [...addedBt, ...updatedBt].forEach((tr) => {
+        const assetKey = tr.asset.trim().toUpperCase();
+        if (assetKey && !knownBacktestAssetsBefore.has(assetKey)) {
+          newlyActiveAssets.add(assetKey);
+        }
+      });
+      [...addedLive, ...updatedLive].forEach((tr) => {
+        const assetKey = tr.asset.trim().toUpperCase();
+        if (assetKey && !knownLiveAssetsBefore.has(assetKey)) {
+          newlyActiveAssets.add(assetKey);
+        }
+      });
+      if (
+        source.category === 'live' &&
+        !knownLiveAssetsBefore.has(source.asset.trim().toUpperCase())
+      ) {
+        newlyActiveAssets.add(source.asset.trim().toUpperCase());
+      } else if (
+        source.category === 'backtest' &&
+        !knownBacktestAssetsBefore.has(source.asset.trim().toUpperCase())
+      ) {
+        newlyActiveAssets.add(source.asset.trim().toUpperCase());
+      }
+      if (newlyActiveAssets.size > 0) {
+        registerCustomAssets(Array.from(newlyActiveAssets), true);
       }
 
       const newlyAdded = [...addedBt, ...addedLive, ...addedMissed];
@@ -1640,6 +1691,9 @@ export function App() {
         ...updatedLive,
         ...updatedMissed,
       ];
+      if (syncedBatch.length > 0) {
+        setFocusedMistakeFilter(null);
+      }
       setLastSyncedTrades(syncedBatch);
       setLastSyncStats({
         added: outcome.added,
@@ -1671,6 +1725,12 @@ export function App() {
   const handleSyncAllGoogleSheets = async (
     onProgress?: (currentIndex: number, total: number, asset: string) => void,
   ): Promise<AssetSyncOutcome[]> => {
+    const knownBacktestAssetsBefore = new Set(
+      backtestTrades.map((tr) => tr.asset.trim().toUpperCase()).filter(Boolean),
+    );
+    const knownLiveAssetsBefore = new Set(
+      liveTrades.map((tr) => tr.asset.trim().toUpperCase()).filter(Boolean),
+    );
     const existingPoolByCategory = buildCategoryPoolMap(
       firebaseUser ? [] : [...backtestTrades, ...liveTrades, ...missedTrades],
     );
@@ -1737,16 +1797,35 @@ export function App() {
       }
     }
 
-    if (allAddedBt.length > 0 || allUpdatedBt.length > 0) {
+    const hasBtSource = googleSheets.some((s) => s.category === 'backtest');
+    const hasLiveSource = googleSheets.some((s) => s.category === 'live');
+    if (allAddedBt.length > 0 || allUpdatedBt.length > 0 || (firebaseUser && hasBtSource)) {
       setBacktestTrades([...existingPoolByCategory.backtest]);
     }
-    if (allAddedLive.length > 0 || allUpdatedLive.length > 0) {
+    if (allAddedLive.length > 0 || allUpdatedLive.length > 0 || (firebaseUser && hasLiveSource)) {
       setLiveTrades([...existingPoolByCategory.live]);
     }
     if (allAddedMissed.length > 0 || allUpdatedMissed.length > 0) {
       setMissedTrades((prev) =>
         mergeUpsertedTrades(prev, allAddedMissed, allUpdatedMissed),
       );
+    }
+
+    const newlyActiveAssets = new Set<string>();
+    [...allAddedBt, ...allUpdatedBt].forEach((tr) => {
+      const assetKey = tr.asset.trim().toUpperCase();
+      if (assetKey && !knownBacktestAssetsBefore.has(assetKey)) {
+        newlyActiveAssets.add(assetKey);
+      }
+    });
+    [...allAddedLive, ...allUpdatedLive].forEach((tr) => {
+      const assetKey = tr.asset.trim().toUpperCase();
+      if (assetKey && !knownLiveAssetsBefore.has(assetKey)) {
+        newlyActiveAssets.add(assetKey);
+      }
+    });
+    if (newlyActiveAssets.size > 0) {
+      registerCustomAssets(Array.from(newlyActiveAssets), true);
     }
 
     const totalAdded = outcomes.reduce((s, o) => s + o.added, 0);
@@ -1761,6 +1840,9 @@ export function App() {
       ...allUpdatedLive,
       ...allUpdatedMissed,
     ];
+    if (syncedBatch.length > 0) {
+      setFocusedMistakeFilter(null);
+    }
     setLastSyncedTrades(syncedBatch);
     setLastSyncStats({
       added: totalAdded,

@@ -25,6 +25,24 @@ interface TradeTableProps {
   onDelete: (trade: TradeRecord) => void;
 }
 
+function getSafeTradeLinkHref(raw?: string): string | null {
+  const trimmed = String(raw ?? '').replace(/\u00A0/g, ' ').trim();
+  if (!trimmed) return null;
+  if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)) {
+    return trimmed;
+  }
+  if (/^https?:\/\/\S+/i.test(trimmed)) {
+    return trimmed;
+  }
+  if (/^\/\/\S+/i.test(trimmed)) {
+    return `https:${trimmed}`;
+  }
+  if (/^(?:www\.\S+\.\S+|(?:[a-z0-9-]+\.)?tradingview\.com\/\S+)/i.test(trimmed)) {
+    return `https://${trimmed}`;
+  }
+  return null;
+}
+
 export function TradeTable({
   trades,
   category,
@@ -414,19 +432,24 @@ export function TradeTable({
                     {trade.notes || '—'}
                   </td>
                   <td className="px-3.5 py-2 text-center whitespace-nowrap">
-                    {trade.tradingViewUrl ? (
-                      <a
-                        href={trade.tradingViewUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center justify-center text-sky-400 hover:text-sky-300"
-                        title={trade.tradingViewUrl}
-                      >
-                        <ExternalLink className="h-3.5 w-3.5" />
-                      </a>
-                    ) : (
-                      <span className="text-slate-600">—</span>
-                    )}
+                    {(() => {
+                      const chartHref = getSafeTradeLinkHref(trade.tradingViewUrl);
+                      if (!chartHref) {
+                        return <span className="text-slate-600">—</span>;
+                      }
+                      return (
+                        <a
+                          href={chartHref}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          aria-label={`Apri grafico ${trade.asset}`}
+                          className="inline-flex h-7 w-7 items-center justify-center rounded border border-sky-500/35 bg-sky-500/10 text-sky-400 transition-colors hover:border-sky-400 hover:bg-sky-500/20 hover:text-sky-300"
+                          title={chartHref}
+                        >
+                          <ExternalLink className="h-3.5 w-3.5" />
+                        </a>
+                      );
+                    })()}
                   </td>
                   <td className="px-3.5 py-2 text-right whitespace-nowrap">
                     <div className="inline-flex items-center gap-3">

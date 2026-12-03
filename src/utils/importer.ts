@@ -1037,7 +1037,32 @@ function resolveHeaderColumns(row: unknown[]): {
       matchedNamedCount++;
       maxIdx = Math.max(maxIdx, idx);
     } else if (
-      (label === 'LINK' || label === 'URL' || label === 'TRADINGVIEW' || label === 'TRADINGVIEW LINK' || label === 'TV' || label === 'GRAFICO' || label === 'CHART') &&
+      (label === 'LINK' ||
+        label === 'LINKS' ||
+        label === 'URL' ||
+        label === 'HYPERLINK' ||
+        label === 'TRADINGVIEW' ||
+        label === 'TRADING VIEW' ||
+        label === 'TRADINGVIEW LINK' ||
+        label === 'TRADINGVIEW URL' ||
+        label === 'URL TRADINGVIEW' ||
+        label === 'TV' ||
+        label === 'GRAFICO' ||
+        label === 'CHART' ||
+        label === 'SCREENSHOT' ||
+        label === 'IMMAGINE' ||
+        label === 'LINK TV' ||
+        label === 'LINK TRADINGVIEW' ||
+        label === 'LINK GRAFICO' ||
+        label === 'LINK CHART' ||
+        label === 'LINK SCREENSHOT' ||
+        label === 'LINK TRADE' ||
+        label === 'LINK OPERAZIONE' ||
+        label === 'TV LINK' ||
+        label === 'CHART LINK' ||
+        label.startsWith('LINK ') ||
+        label.endsWith(' LINK') ||
+        label.includes('TRADINGVIEW')) &&
       detected.link === undefined
     ) {
       detected.link = idx;
@@ -1192,8 +1217,40 @@ function detectSectionTitleInfo(row: unknown[]): {
   return { asset: foundAsset, strategy: foundStrategy };
 }
 
-function isHttpUrl(val: string): boolean {
-  return /^https?:\/\/\S+/i.test(val.trim());
+function normalizeImportedChartUrl(val: string): string {
+  const trimmed = String(val ?? '').replace(/\u00A0/g, ' ').trim();
+  if (!trimmed) return '';
+  if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)) {
+    return trimmed;
+  }
+  if (/^https?:\/\/\S+/i.test(trimmed)) {
+    return trimmed;
+  }
+  if (/^\/\/\S+/i.test(trimmed)) {
+    return `https:${trimmed}`;
+  }
+  if (/^(?:www\.\S+\.\S+|(?:[a-z0-9-]+\.)?tradingview\.com\/\S+)/i.test(trimmed)) {
+    return `https://${trimmed}`;
+  }
+  return '';
+}
+
+function extractHyperlinkFromFormula(formula: string): string {
+  const raw = String(formula ?? '').trim();
+  if (!raw || !/HYPERLINK\s*\(/i.test(raw)) return '';
+  const firstArgMatch = /HYPERLINK\s*\(\s*["']([^"']+)["']/i.exec(raw);
+  if (firstArgMatch?.[1]) {
+    const normalized = normalizeImportedChartUrl(firstArgMatch[1]);
+    if (normalized) return normalized;
+  }
+  const anyUrlMatch =
+    /["']((?:https?:\/\/|\/\/|www\.|(?:[a-z0-9-]+\.)?tradingview\.com\/)[^"']+)["']/i.exec(
+      raw,
+    );
+  if (anyUrlMatch?.[1]) {
+    return normalizeImportedChartUrl(anyUrlMatch[1]);
+  }
+  return '';
 }
 
 /**
@@ -1305,13 +1362,15 @@ function rowsMatrixToParsedSheet(
     const embeddedTime = extractEmbeddedTime(c0Raw);
     const parsedTime = formatExcelTimeCell(row[activeCols.time]) || embeddedTime;
 
-    // Extract URL from mapped LINK column, cell hyperlink target, or any rightmost URL column
+    // Extract URL from mapped LINK column, cell hyperlink target / HYPERLINK formula, or fallback columns
     let resolvedLink = '';
-    const linkColText = String(row[activeCols.link] ?? '').trim();
-    const linkColHref = hyperlinksByRowCol?.get(`${r}:${activeCols.link}`) ?? '';
-    if (isHttpUrl(linkColHref)) {
-      resolvedLink = linkColHref.trim();
-    } else if (isHttpUrl(linkColText)) {
+    const linkColText = normalizeImportedChartUrl(String(row[activeCols.link] ?? ''));
+    const linkColHref = normalizeImportedChartUrl(
+      hyperlinksByRowCol?.get(`${r}:${activeCols.link}`) ?? '',
+    );
+    if (linkColHref) {
+      resolvedLink = linkColHref;
+    } else if (linkColText) {
       resolvedLink = linkColText;
     } else {
       const scanStart = Math.max(
@@ -1320,19 +1379,34 @@ function rowsMatrixToParsedSheet(
         activeCols.link,
       );
       for (let c = scanStart; c < row.length; c++) {
-        const href = hyperlinksByRowCol?.get(`${r}:${c}`) ?? '';
-        const cellText = String(row[c] ?? '').trim();
-        if (isHttpUrl(href)) {
-          resolvedLink = href.trim();
+        const href = normalizeImportedChartUrl(
+          hyperlinksByRowCol?.get(`${r}:${c}`) ?? '',
+        );
+        const cellText = normalizeImportedChartUrl(String(row[c] ?? ''));
+        if (href) {
+          resolvedLink = href;
           break;
         }
-        if (isHttpUrl(cellText)) {
+        if (cellText) {
           resolvedLink = cellText;
           break;
         }
       }
-      if (!resolvedLink && linkColText) {
-        resolvedLink = linkColText;
+      if (!resolvedLink) {
+        for (let c = row.length - 1; c >= 0; c--) {
+          const href = normalizeImportedChartUrl(
+            hyperlinksByRowCol?.get(`${r}:${c}`) ?? '',
+          );
+          if (href) {
+            resolvedLink = href;
+            break;
+          }
+          const cellText = normalizeImportedChartUrl(String(row[c] ?? ''));
+          if (cellText) {
+            resolvedLink = cellText;
+            break;
+          }
+        }
       }
     }
 
@@ -1394,10 +1468,19 @@ function extractSheetHyperlinks(
   for (const addr of Object.keys(sheet)) {
     if (addr.startsWith('!')) continue;
     const cell = sheet[addr] as XLSXModule.CellObject | undefined;
-    const target = cell?.l?.Target;
-    if (typeof target === 'string' && target.trim()) {
+    if (!cell) continue;
+    const fromLink =
+      typeof cell.l?.Target === 'string'
+        ? normalizeImportedChartUrl(cell.l.Target)
+        : '';
+    const fromFormula =
+      !fromLink && typeof cell.f === 'string'
+        ? extractHyperlinkFromFormula(cell.f)
+        : '';
+    const target = fromLink || fromFormula;
+    if (target) {
       const decoded = XLSX.utils.decode_cell(addr);
-      map.set(`${decoded.r}:${decoded.c}`, target.trim());
+      map.set(`${decoded.r}:${decoded.c}`, target);
     }
   }
   return map;

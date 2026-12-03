@@ -126,7 +126,7 @@ function shortDeterministicHash(input: string): string {
 
 /**
  * Generates a deterministic, Firestore-safe unique ID per Google Sheets row:
- * Asset_SheetName_RowIndex_Date_Time_Outcome (strictly ^[a-zA-Z0-9_-]{1,128}$).
+ * [li_|mi_]Asset_SheetName_RowIndex_Date_Time_Outcome (strictly ^[a-zA-Z0-9_-]{1,128}$).
  */
 export function buildDeterministicGoogleSheetTradeId(params: {
   asset: string;
@@ -135,7 +135,14 @@ export function buildDeterministicGoogleSheetTradeId(params: {
   date: string;
   entryTime: string;
   outcome: OutcomeType;
+  category?: TradeCategory;
 }): string {
+  const categoryPrefix =
+    params.category === 'live'
+      ? 'li_'
+      : params.category === 'missed'
+        ? 'mi_'
+        : '';
   const safeAsset = sanitizeIdSegment(params.asset.toUpperCase(), 'ASSET');
   const safeSheet = sanitizeIdSegment(params.sheetName.toUpperCase(), 'SHEET');
   const safeRow = Math.max(1, Math.floor(params.rowIndex || 1));
@@ -143,16 +150,16 @@ export function buildDeterministicGoogleSheetTradeId(params: {
   const safeTime = sanitizeIdSegment(params.entryTime || '00-00', '00-00');
   const safeOutcome = sanitizeIdSegment(params.outcome.toUpperCase(), 'OUTCOME');
 
-  const fullId = `${safeAsset}_${safeSheet}_${safeRow}_${safeDate}_${safeTime}_${safeOutcome}`;
+  const fullId = `${categoryPrefix}${safeAsset}_${safeSheet}_${safeRow}_${safeDate}_${safeTime}_${safeOutcome}`;
   if (fullId.length <= 128) {
     return fullId;
   }
 
   const hashSuffix = shortDeterministicHash(fullId);
-  const fixedPart = `${safeAsset}_${safeRow}_${safeDate}_${safeTime}_${safeOutcome}_${hashSuffix}`;
+  const fixedPart = `${categoryPrefix}${safeAsset}_${safeRow}_${safeDate}_${safeTime}_${safeOutcome}_${hashSuffix}`;
   const maxSheetLen = Math.max(4, 128 - fixedPart.length - 1);
   const trimmedSheet = safeSheet.slice(0, maxSheetLen).replace(/-+$/g, '') || 'S';
-  return `${safeAsset}_${trimmedSheet}_${safeRow}_${safeDate}_${safeTime}_${safeOutcome}_${hashSuffix}`.slice(
+  return `${categoryPrefix}${safeAsset}_${trimmedSheet}_${safeRow}_${safeDate}_${safeTime}_${safeOutcome}_${hashSuffix}`.slice(
     0,
     128,
   );
@@ -205,6 +212,7 @@ export function parseGoogleSheetWorkbookBuffer(
             date: ctx.date,
             entryTime: ctx.entryTime,
             outcome: ctx.outcome,
+            category,
           }),
       },
     ).map((tr) => ({
