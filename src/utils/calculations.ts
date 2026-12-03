@@ -865,8 +865,14 @@ function buildWeeklyMap(trades: TradeRecord[]): {
   const assetSet = new Set<string>();
 
   sortTradesChronologically(trades).forEach((tr) => {
+    const dt = parseIsoDateUtc(tr.date);
+    if (!dt) return;
+    const dayOffset = (dt.getUTCDay() + 6) % 7;
+    if (dayOffset > 4) return;
+
     const bounds = getCalendarWeekBounds(tr.date);
     if (!bounds) return;
+    const weekEnd = addDaysToIsoDate(bounds.weekStart, 4);
     const asset = tr.asset.trim().toUpperCase();
     if (asset) assetSet.add(asset);
 
@@ -874,7 +880,7 @@ function buildWeeklyMap(trades: TradeRecord[]): {
     if (!bucket) {
       bucket = {
         weekStart: bounds.weekStart,
-        weekEnd: bounds.weekEnd,
+        weekEnd,
         mondayMs: bounds.mondayMs,
         netR: 0,
         tradeCount: 0,
@@ -1020,7 +1026,7 @@ export function calculateLastWeeksAndLastKey(
 
   const buildPair = (weekStart: string | null): WeekComparisonPair | null => {
     if (!weekStart) return null;
-    const weekEnd = addDaysToIsoDate(weekStart, 6);
+    const weekEnd = addDaysToIsoDate(weekStart, 4);
     const btWk = btData.weekMap.get(weekStart);
     const liveWk = liveData.weekMap.get(weekStart);
     const btNetR = btWk ? btWk.netR : 0;

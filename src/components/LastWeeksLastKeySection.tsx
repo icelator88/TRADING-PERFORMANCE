@@ -641,10 +641,10 @@ export function LastWeeksLastKeySection({
         </h2>
         <span className="text-xs text-slate-400">
           {lang === 'en'
-            ? 'Weekly Mon–Sun net R (Backtest reference) and 2-week drawdown trigger'
+            ? 'Weekly Mon–Fri net R (Backtest reference) and 2-week drawdown trigger'
             : lang === 'es'
-              ? 'Net R semanal Lun–Dom (referencia Backtest) y trigger de 2 semanas'
-              : 'Net R settimanale Lun–Dom (riferimento Backtest) e trigger 2 settimane'}
+              ? 'Net R semanal Lun–Vie (referencia Backtest) y trigger de 2 semanas'
+              : 'Net R settimanale Lun–Ven (riferimento Backtest) e trigger 2 settimane'}
         </span>
       </div>
 
