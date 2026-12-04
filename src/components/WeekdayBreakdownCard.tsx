@@ -1,10 +1,11 @@
-import { useMemo, useState } from 'react';
+import { memo, useMemo, useState } from 'react';
 import type { Language, TradeRecord, WeekdayBreakdownItem } from '../types/trading';
 import {
   calculateWeekdayBreakdown,
   calculateWeekdayInsights,
   formatR,
 } from '../utils/calculations';
+import { InfoTooltip } from './InfoTooltip';
 
 interface WeekdayBreakdownCardProps {
   trades: TradeRecord[];
@@ -123,7 +124,7 @@ const COPY = {
   },
 } as const;
 
-export function WeekdayBreakdownCard({
+export const WeekdayBreakdownCard = memo(function WeekdayBreakdownCard({
   trades,
   lang,
   subtitle,
@@ -195,11 +196,23 @@ export function WeekdayBreakdownCard({
   return (
     <section
       aria-label={copy.title}
-      className="overflow-hidden rounded-lg border border-[#1E2634] bg-[#121721]"
+      className="overflow-hidden rounded-lg border border-[#1E2634] bg-[#121721] shadow-sm"
     >
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#1E2634] px-5 py-3.5">
         <div>
-          <h3 className="text-sm font-semibold text-slate-100">{copy.title}</h3>
+          <div className="flex items-center gap-2">
+            <h3 className="text-sm font-semibold text-slate-100">{copy.title}</h3>
+            <InfoTooltip
+              align="left"
+              text={
+                lang === 'en'
+                  ? 'Avg R = Net R ÷ Executed Trades; Win Rate = Winning Trades ÷ Executed Trades (UNFILLED excluded). Min exec. sets the sample floor for Asset+Setup insights.'
+                  : lang === 'es'
+                    ? 'Avg R = Net R ÷ Trades Ejecutados; Win Rate = Ganadores ÷ Ejecutados (sin UNFILLED). Min ejec. fija el mínimo de muestra para los insights.'
+                    : 'Avg R = Net R ÷ Trade Eseguiti; Win Rate = Trade Vincenti ÷ Eseguiti (UNFILLED esclusi). Min eseg. imposta la soglia minima per gli insight.'
+              }
+            />
+          </div>
           <p className="mt-0.5 text-xs text-slate-400">{subtitle}</p>
         </div>
 
@@ -569,4 +582,4 @@ export function WeekdayBreakdownCard({
       )}
     </section>
   );
-}
+});

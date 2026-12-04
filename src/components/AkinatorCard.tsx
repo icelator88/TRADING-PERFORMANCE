@@ -1,14 +1,15 @@
-import { useMemo } from 'react';
+import { memo, useMemo } from 'react';
 import type { TranslationSet } from '../i18n/translations';
 import type { AkinatorScanResult } from '../types/trading';
 import { formatDisplayDate, formatR, roundTo } from '../utils/calculations';
+import { InfoTooltip } from './InfoTooltip';
 
 interface AkinatorCardProps {
   scan: AkinatorScanResult;
   t: TranslationSet;
 }
 
-export function AkinatorCard({ scan, t }: AkinatorCardProps) {
+export const AkinatorCard = memo(function AkinatorCard({ scan, t }: AkinatorCardProps) {
   const hasBacktest = scan.totalWeeksScanned > 0;
   const isCritical = scan.maxConsecutiveStreak >= 3;
 
@@ -32,16 +33,17 @@ export function AkinatorCard({ scan, t }: AkinatorCardProps) {
       scan.trackedAssets.forEach((asset) => {
         totalsByAsset[asset] = 0;
       });
-      let grandTotal = 0;
+      let grandTotalRaw = 0;
       weeksDesc.forEach((wk) => {
         scan.trackedAssets.forEach((asset) => {
-          totalsByAsset[asset] = roundTo(
-            (totalsByAsset[asset] ?? 0) + (wk.assetNetR[asset] ?? 0),
-            2,
-          );
+          totalsByAsset[asset] = (totalsByAsset[asset] ?? 0) + (wk.assetNetR[asset] ?? 0);
         });
-        grandTotal = roundTo(grandTotal + wk.totalWeekR, 2);
+        grandTotalRaw += wk.totalWeekR;
       });
+      scan.trackedAssets.forEach((asset) => {
+        totalsByAsset[asset] = roundTo(totalsByAsset[asset] ?? 0, 2);
+      });
+      const grandTotal = roundTo(grandTotalRaw, 2);
 
       return {
         streakLengthByWeekKey: map,
@@ -55,13 +57,16 @@ export function AkinatorCard({ scan, t }: AkinatorCardProps) {
   return (
     <section
       aria-label={t.akinator.title}
-      className="rounded-lg border border-amber-500/45 bg-[#121721] p-6"
+      className="rounded-lg border border-amber-500/45 bg-[#121721] p-6 shadow-sm"
     >
       <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[#1E2634] pb-4">
         <div>
-          <h2 className="text-lg font-bold tracking-tight text-slate-100">
-            {t.akinator.title}
-          </h2>
+          <div className="flex items-center gap-2">
+            <h2 className="text-lg font-bold tracking-tight text-slate-100">
+              {t.akinator.title}
+            </h2>
+            <InfoTooltip align="left" text={t.akinator.ruleHint} />
+          </div>
           <p className="mt-0.5 text-xs text-slate-400">
             {t.akinator.subtitle}
           </p>
@@ -350,4 +355,4 @@ export function AkinatorCard({ scan, t }: AkinatorCardProps) {
       )}
     </section>
   );
-}
+});

@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { memo, useEffect, useMemo, useState } from 'react';
 import { ChevronDown, ChevronRight, ExternalLink, LineChart, X } from 'lucide-react';
 import type { Language, TradeRecord } from '../types/trading';
 import {
@@ -8,6 +8,7 @@ import {
   type PropKeyMethodResult,
   type WeekComparisonPair,
 } from '../utils/calculations';
+import { InfoTooltip } from './InfoTooltip';
 
 interface LastWeeksLastKeySectionProps {
   data: LastWeeksLastKeyResult;
@@ -44,8 +45,9 @@ function formatOutcomeShort(outcome: TradeRecord['outcome']): string {
 
 function outcomeColorClass(outcome: TradeRecord['outcome']): string {
   if (outcome === 'TP') return 'text-emerald-400';
+  if (outcome === 'PARZIALE') return 'text-cyan-300';
   if (outcome === 'STOP LOSS') return 'text-rose-400';
-  if (outcome === 'UNFILLED') return 'text-slate-500';
+  if (outcome === 'UNFILLED') return 'text-slate-400';
   return 'text-amber-400';
 }
 
@@ -216,7 +218,7 @@ function WeekComparisonCard({
       type="button"
       aria-expanded={isExpanded}
       onClick={onToggle}
-      className={`group w-full rounded-lg border p-5 text-left transition-colors ${
+      className={`group w-full rounded-lg border p-5 text-left shadow-sm transition-colors ${
         isExpanded
           ? 'border-amber-500/60 bg-[#141B27]'
           : 'border-[#1E2634] bg-[#121721] hover:border-amber-500/40 hover:bg-[#141B27]/80'
@@ -408,11 +410,7 @@ function TradeBreakdownColumn({
                         : 'hover:bg-[#121721]'
                     }
                   >
-                    <td
-                      className={`px-3 py-2 text-slate-300 whitespace-nowrap ${
-                        isDiff ? 'border-l-2 border-amber-400' : ''
-                      }`}
-                    >
+                    <td className="px-3 py-2 text-slate-300 whitespace-nowrap">
                       <span>{formatDisplayDate(tr.date)}</span>
                       {tr.entryTime ? (
                         <span className="ml-1.5 text-[10px] text-slate-500">
@@ -509,12 +507,24 @@ function PropKeyMethodCard({
   const streak = propKey.latestTwoWeekStreak;
 
   return (
-    <div className="flex flex-col justify-between rounded-lg border border-[#1E2634] bg-[#121721] p-5">
+    <div className="flex flex-col justify-between rounded-lg border border-[#1E2634] bg-[#121721] p-5 shadow-sm transition-colors hover:border-[#263042]">
       <div>
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#1E2634] pb-3">
-          <h3 className="text-xs font-semibold text-slate-200">
-            Prop Key Method
-          </h3>
+          <div className="flex items-center gap-1.5">
+            <h3 className="text-xs font-semibold text-slate-200">
+              Prop Key Method
+            </h3>
+            <InfoTooltip
+              align="right"
+              text={
+                lang === 'en'
+                  ? 'Turns ACTIVE when all active Backtest assets produce a combined <= -3.0 R across 2 consecutive Mon–Fri weeks.'
+                  : lang === 'es'
+                    ? 'Se activa (ACTIVE) cuando todos los activos Backtest suman <= -3.0 R en 2 semanas Lun–Vie consecutivas.'
+                    : 'Diventa ACTIVE quando tutti gli asset Backtest registrano <= -3.0 R complessivi in 2 settimane Lun–Ven consecutive.'
+              }
+            />
+          </div>
           <span
             className={`rounded border px-2 py-0.5 font-mono text-[11px] font-bold tracking-wide ${
               isActive
@@ -595,7 +605,7 @@ function PropKeyMethodCard({
   );
 }
 
-export function LastWeeksLastKeySection({
+export const LastWeeksLastKeySection = memo(function LastWeeksLastKeySection({
   data,
   lang,
 }: LastWeeksLastKeySectionProps) {
@@ -604,6 +614,17 @@ export function LastWeeksLastKeySection({
     src: string;
     label: string;
   } | null>(null);
+
+  useEffect(() => {
+    if (!previewImage) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setPreviewImage(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [previewImage]);
 
   const activePair =
     expandedWeek === 'w1'
@@ -636,9 +657,21 @@ export function LastWeeksLastKeySection({
   return (
     <section aria-label="LAST WEEKS & PROP KEY METHOD" className="space-y-3">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <h2 className="text-sm font-bold tracking-tight text-slate-100">
-          LAST WEEKS &amp; PROP KEY METHOD
-        </h2>
+        <div className="flex items-center gap-2">
+          <h2 className="text-sm font-bold tracking-tight text-slate-100">
+            LAST WEEKS &amp; PROP KEY METHOD
+          </h2>
+          <InfoTooltip
+            align="left"
+            text={
+              lang === 'en'
+                ? 'Compares Mon–Fri Net R between Backtest and Real Journal (excluding PAUSA LAVORO). Difference = Real Net R − Backtest Net R.'
+                : lang === 'es'
+                  ? 'Compara el Net R Lun–Vie entre Backtest y Journal Reale (sin PAUSA LAVORO). Diferencia = Real Net R − Backtest Net R.'
+                  : 'Confronta il Net R Lun–Ven tra Backtest e Journal Reale (esclusa PAUSA LAVORO). Differenza = Reale Net R − Backtest Net R.'
+            }
+          />
+        </div>
         <span className="text-xs text-slate-400">
           {lang === 'en'
             ? 'Weekly Mon–Fri net R (Backtest reference) and 2-week drawdown trigger'
@@ -751,8 +784,9 @@ export function LastWeeksLastKeySection({
               </span>
               <button
                 type="button"
+                aria-label={lang === 'en' ? 'Close chart preview' : 'Chiudi anteprima grafico'}
                 onClick={() => setPreviewImage(null)}
-                className="rounded border border-[#263042] bg-[#0B0E14] p-1 text-slate-400 hover:text-white"
+                className="rounded border border-[#263042] bg-[#0B0E14] p-1 text-slate-400 transition-colors hover:border-slate-500 hover:text-white"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -769,4 +803,4 @@ export function LastWeeksLastKeySection({
       ) : null}
     </section>
   );
-}
+});

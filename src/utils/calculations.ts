@@ -71,13 +71,29 @@ export function normalizeOutcome(
   raw: string | undefined | null,
   netR?: number | null,
 ): OutcomeType {
-  const s = String(raw ?? '').trim().toUpperCase();
+  const s = String(raw ?? '')
+    .replace(/\u00A0/g, ' ')
+    .trim()
+    .toUpperCase()
+    .replace(/\s+/g, ' ');
   const hasNetR = typeof netR === 'number' && Number.isFinite(netR);
 
   if (!s) {
     if (hasNetR && netR > 0) return 'TP';
     if (hasNetR && netR < 0) return 'STOP LOSS';
     return 'BE';
+  }
+  if (
+    s === 'PARZIALE' ||
+    s === 'PARZ' ||
+    s === 'PARZ.' ||
+    s === 'PARTIAL' ||
+    s === 'PARZIALI' ||
+    s === 'PZ' ||
+    s.startsWith('PARZIAL') ||
+    s.includes('PARTIAL')
+  ) {
+    return 'PARZIALE';
   }
   if (
     s === 'UF' ||
@@ -221,6 +237,9 @@ export function calculatePerformanceStats(trades: TradeRecord[]): PerformanceSta
   const ordered = sortTradesChronologically(trades);
 
   let wins = 0;
+  let partials = 0;
+  let winningPartials = 0;
+  let losingPartials = 0;
   let losses = 0;
   let breakevens = 0;
   let unfilled = 0;
@@ -261,12 +280,17 @@ export function calculatePerformanceStats(trades: TradeRecord[]): PerformanceSta
   ];
 
   ordered.forEach((trade, idx) => {
+    const deltaR = Number.isFinite(trade.netR) ? trade.netR : 0;
+
     if (trade.outcome === 'TP') wins += 1;
-    else if (trade.outcome === 'STOP LOSS') losses += 1;
+    else if (trade.outcome === 'PARZIALE') {
+      partials += 1;
+      if (deltaR > 0) winningPartials += 1;
+      else if (deltaR < 0) losingPartials += 1;
+    } else if (trade.outcome === 'STOP LOSS') losses += 1;
     else if (trade.outcome === 'UNFILLED') unfilled += 1;
     else breakevens += 1;
 
-    const deltaR = Number.isFinite(trade.netR) ? trade.netR : 0;
     if (trade.outcome !== 'UNFILLED') {
       executedNetR += deltaR;
     }
@@ -304,27 +328,28 @@ export function calculatePerformanceStats(trades: TradeRecord[]): PerformanceSta
       }
     }
 
-    netR = roundTo(netR + deltaR, 2);
-    netReturnPct = roundTo(netReturnPct + retPct, 2);
+    // Accumulate unrounded running sums to eliminate stepwise floating-point drift
+    netR += deltaR;
+    netReturnPct += retPct;
 
     peakR = Math.max(peakR, netR);
     const drawdownR = roundTo(netR - peakR, 2);
-    const ddAbs = roundTo(peakR - netR, 2);
+    const ddAbs = peakR - netR;
     if (ddAbs > maxDrawdownR) maxDrawdownR = ddAbs;
 
-    // Aggregate monthly and daily buckets
+    // Aggregate monthly and daily buckets without intermediate rounding drift
     if (/^\d{4}-\d{2}-\d{2}$/.test(trade.date)) {
       const mKey = trade.date.slice(0, 7);
       const prevM = monthlyMap.get(mKey) ?? { netR: 0, count: 0 };
       monthlyMap.set(mKey, {
-        netR: roundTo(prevM.netR + deltaR, 2),
+        netR: prevM.netR + deltaR,
         count: prevM.count + 1,
       });
 
       const dKey = trade.date;
       const prevD = dailyMap.get(dKey) ?? { netR: 0, count: 0 };
       dailyMap.set(dKey, {
-        netR: roundTo(prevD.netR + deltaR, 2),
+        netR: prevD.netR + deltaR,
         count: prevD.count + 1,
       });
     }
@@ -334,15 +359,22 @@ export function calculatePerformanceStats(trades: TradeRecord[]): PerformanceSta
       date: trade.date,
       label: formatShortDate(trade.date),
       deltaR,
-      cumulativeR: netR,
+      cumulativeR: roundTo(netR, 2),
       drawdownR,
       trade,
     });
   });
 
-  const executedRelevant = wins + losses + breakevens;
+  netR = roundTo(netR, 2);
+  netReturnPct = roundTo(netReturnPct, 2);
+  maxDrawdownR = roundTo(maxDrawdownR, 2);
+
+  const executedRelevant = wins + partials + losses + breakevens;
   const totalTrades = ordered.length;
-  const winRatePct = executedRelevant > 0 ? roundTo((wins / executedRelevant) * 100, 1) : 0;
+  const totalWinTrades = wins + winningPartials;
+  const totalLossTrades = losses + losingPartials;
+  const winRatePct =
+    executedRelevant > 0 ? roundTo((totalWinTrades / executedRelevant) * 100, 1) : 0;
   const expectancyR = totalTrades > 0 ? roundTo(netR / totalTrades, 2) : 0;
   const avgRExcludingUf =
     executedRelevant > 0 ? roundTo(executedNetR / executedRelevant, 2) : 0;
@@ -353,8 +385,8 @@ export function calculatePerformanceStats(trades: TradeRecord[]): PerformanceSta
   const profitFactor =
     grossLossR > 0 ? roundTo(grossWinR / grossLossR, 2) : grossWinR > 0 ? 99.9 : 0;
 
-  const avgWinR = wins > 0 ? roundTo(grossWinR / wins, 2) : 0;
-  const avgLossR = losses > 0 ? roundTo(grossLossR / losses, 2) : 0;
+  const avgWinR = totalWinTrades > 0 ? roundTo(grossWinR / totalWinTrades, 2) : 0;
+  const avgLossR = totalLossTrades > 0 ? roundTo(grossLossR / totalLossTrades, 2) : 0;
   const payoffRatio =
     avgLossR > 0 ? roundTo(avgWinR / avgLossR, 2) : avgWinR > 0 ? null : 0;
 
@@ -430,9 +462,9 @@ export function calculatePerformanceStats(trades: TradeRecord[]): PerformanceSta
 
   // Estimated Risk of Ruin % (20R critical threshold)
   let riskOfRuinPct = 0;
-  if (totalTrades > 0 && losses > 0 && avgLossR > 0) {
-    const activeCount = wins + losses;
-    const p = activeCount > 0 ? wins / activeCount : 0;
+  if (totalTrades > 0 && totalLossTrades > 0 && avgLossR > 0) {
+    const activeCount = totalWinTrades + totalLossTrades;
+    const p = activeCount > 0 ? totalWinTrades / activeCount : 0;
     const q = 1 - p;
     const rRatio = avgWinR / avgLossR;
     const edgePerUnit = rRatio > 0 ? p - q / rRatio : -1;
@@ -452,7 +484,7 @@ export function calculatePerformanceStats(trades: TradeRecord[]): PerformanceSta
     .map(([period, data]) => ({
       period,
       label: period,
-      netR: data.netR,
+      netR: roundTo(data.netR, 2),
       tradesCount: data.count,
     }));
 
@@ -461,7 +493,7 @@ export function calculatePerformanceStats(trades: TradeRecord[]): PerformanceSta
     .map(([period, data]) => ({
       period,
       label: formatShortDate(period),
-      netR: data.netR,
+      netR: roundTo(data.netR, 2),
       tradesCount: data.count,
     }));
 
@@ -469,6 +501,9 @@ export function calculatePerformanceStats(trades: TradeRecord[]): PerformanceSta
     totalTrades,
     executedTradesCount: executedRelevant,
     wins,
+    partials,
+    winningPartials,
+    losingPartials,
     losses,
     breakevens,
     unfilled,
@@ -522,14 +557,24 @@ export function calculateMissedStats(
 
   missedTrades.forEach((trade) => {
     const r = Number.isFinite(trade.netR) ? trade.netR : 0;
-    theoreticalNetR = roundTo(theoreticalNetR + r, 2);
+    theoreticalNetR += r;
 
     if (trade.outcome === 'TP') {
       theoreticalWins += 1;
-      missedWinR = roundTo(missedWinR + r, 2);
+      missedWinR += r;
+    } else if (trade.outcome === 'PARZIALE') {
+      if (r > 0) {
+        theoreticalWins += 1;
+        missedWinR += r;
+      } else if (r < 0) {
+        avoidedLosses += 1;
+        avoidedLossR += r;
+      } else {
+        theoreticalBE += 1;
+      }
     } else if (trade.outcome === 'STOP LOSS') {
       avoidedLosses += 1;
-      avoidedLossR = roundTo(avoidedLossR + r, 2);
+      avoidedLossR += r;
     } else if (trade.outcome === 'UNFILLED') {
       theoreticalUnfilled += 1;
     } else {
@@ -541,7 +586,7 @@ export function calculateMissedStats(
       reasonMap[reasonKey] = { reason: reasonKey, count: 0, impactR: 0 };
     }
     reasonMap[reasonKey].count += 1;
-    reasonMap[reasonKey].impactR = roundTo(reasonMap[reasonKey].impactR + r, 2);
+    reasonMap[reasonKey].impactR += r;
   });
 
   const totalMissed = missedTrades.length;
@@ -558,10 +603,13 @@ export function calculateMissedStats(
     theoreticalBE,
     theoreticalUnfilled,
     theoreticalWinRatePct,
-    theoreticalNetR,
-    missedWinR,
-    avoidedLossR,
-    reasonBreakdown: Object.values(reasonMap),
+    theoreticalNetR: roundTo(theoreticalNetR, 2),
+    missedWinR: roundTo(missedWinR, 2),
+    avoidedLossR: roundTo(avoidedLossR, 2),
+    reasonBreakdown: Object.values(reasonMap).map((item) => ({
+      ...item,
+      impactR: roundTo(item.impactR, 2),
+    })),
   };
 }
 
@@ -662,8 +710,8 @@ export function calculateAkinatorBacktestScan(backtestTrades: TradeRecord[]): Ak
 
     const asset = trade.asset.trim().toUpperCase();
     const r = Number.isFinite(trade.netR) ? trade.netR : 0;
-    bucket.assetNetR[asset] = roundTo((bucket.assetNetR[asset] ?? 0) + r, 2);
-    bucket.totalWeekR = roundTo(bucket.totalWeekR + r, 2);
+    bucket.assetNetR[asset] = (bucket.assetNetR[asset] ?? 0) + r;
+    bucket.totalWeekR += r;
     bucket.tradeCount += 1;
   });
 
@@ -694,7 +742,7 @@ export function calculateAkinatorBacktestScan(backtestTrades: TradeRecord[]): Ak
       assetNetR: fullAssetMap,
       allAssetsBelowThreshold: allAssetsBelow,
       worstAssetR,
-      totalWeekR: b.totalWeekR,
+      totalWeekR: roundTo(b.totalWeekR, 2),
       tradeCount: b.tradeCount,
     };
   });
@@ -891,12 +939,19 @@ function buildWeeklyMap(trades: TradeRecord[]): {
     }
 
     const r = Number.isFinite(tr.netR) ? tr.netR : 0;
-    bucket.netR = roundTo(bucket.netR + r, 2);
+    bucket.netR += r;
     bucket.tradeCount += 1;
     bucket.trades.push(tr);
     if (asset) {
-      bucket.assetNetR[asset] = roundTo((bucket.assetNetR[asset] ?? 0) + r, 2);
+      bucket.assetNetR[asset] = (bucket.assetNetR[asset] ?? 0) + r;
     }
+  });
+
+  weekMap.forEach((bucket) => {
+    bucket.netR = roundTo(bucket.netR, 2);
+    Object.keys(bucket.assetNetR).forEach((asset) => {
+      bucket.assetNetR[asset] = roundTo(bucket.assetNetR[asset], 2);
+    });
   });
 
   return {
@@ -1268,7 +1323,7 @@ export function calculateWeekdayBreakdown(
 
     const r = Number.isFinite(trade.netR) ? trade.netR : 0;
     acc.totalTrades += 1;
-    acc.netR = roundTo(acc.netR + r, 2);
+    acc.netR += r;
 
     if (trade.outcome === 'UNFILLED') {
       acc.unfilled += 1;
@@ -1276,9 +1331,13 @@ export function calculateWeekdayBreakdown(
     }
 
     acc.executedTrades += 1;
-    acc.executedNetR = roundTo(acc.executedNetR + r, 2);
+    acc.executedNetR += r;
     if (trade.outcome === 'TP') acc.wins += 1;
-    else if (trade.outcome === 'STOP LOSS') acc.losses += 1;
+    else if (trade.outcome === 'PARZIALE') {
+      if (r > 0) acc.wins += 1;
+      else if (r < 0) acc.losses += 1;
+      else acc.breakevens += 1;
+    } else if (trade.outcome === 'STOP LOSS') acc.losses += 1;
     else acc.breakevens += 1;
   });
 
@@ -1369,12 +1428,15 @@ function aggregateAssetSetupStats(list: TradeRecord[]): AssetSetupStat[] {
 
     const r = Number.isFinite(tr.netR) ? tr.netR : 0;
     acc.totalTrades += 1;
-    acc.netR = roundTo(acc.netR + r, 2);
+    acc.netR += r;
     if (tr.outcome !== 'UNFILLED') {
       acc.executedTrades += 1;
-      acc.executedNetR = roundTo(acc.executedNetR + r, 2);
+      acc.executedNetR += r;
       if (tr.outcome === 'TP') acc.wins += 1;
-      else if (tr.outcome === 'STOP LOSS') acc.losses += 1;
+      else if (tr.outcome === 'PARZIALE') {
+        if (r > 0) acc.wins += 1;
+        else if (r < 0) acc.losses += 1;
+      } else if (tr.outcome === 'STOP LOSS') acc.losses += 1;
     }
   });
 

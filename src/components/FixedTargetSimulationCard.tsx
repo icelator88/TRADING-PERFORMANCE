@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { memo, useMemo, useState } from 'react';
 import { ChevronDown, ChevronRight, Target } from 'lucide-react';
 import type { Language, TradeRecord } from '../types/trading';
 import {
@@ -6,6 +6,7 @@ import {
   roundTo,
   sortTradesChronologically,
 } from '../utils/calculations';
+import { InfoTooltip } from './InfoTooltip';
 
 interface FixedTargetSimulationCardProps {
   lang: Language;
@@ -169,7 +170,7 @@ function simulateFixedTargets(trades: TradeRecord[]): SeriesSimResult {
   };
 }
 
-export function FixedTargetSimulationCard({
+export const FixedTargetSimulationCard = memo(function FixedTargetSimulationCard({
   lang,
   assetFilter,
   allAssetsBacktestTrades,
@@ -233,10 +234,41 @@ export function FixedTargetSimulationCard({
         ? 'Pérdidas Consec. Máx.'
         : 'Max Loss Consec.';
 
+  const backtestOnlyTag =
+    lang === 'en' ? 'Backtest Only' : lang === 'es' ? 'Solo Backtest' : 'Solo Backtest';
+  const totalSummaryLabel =
+    lang === 'en' ? 'Total' : lang === 'es' ? 'Total' : 'Totale';
+  const noDataBadge =
+    lang === 'en'
+      ? 'No Backtest data'
+      : lang === 'es'
+        ? 'Sin datos Backtest'
+        : 'Nessun dato Backtest';
+  const selectedAssetLabel =
+    lang === 'en'
+      ? 'Selected Asset'
+      : lang === 'es'
+        ? 'Activo Seleccionado'
+        : 'Asset Selezionato';
+  const allAssetsTotalLabel =
+    lang === 'en'
+      ? 'All Assets (Total)'
+      : lang === 'es'
+        ? 'Todos los Activos (Total)'
+        : 'Tutti gli Asset (Totale)';
+  const fixedTargetHeader =
+    lang === 'en'
+      ? 'Fixed R Target'
+      : lang === 'es'
+        ? 'Target R Fijo'
+        : 'Target R Fisso';
+  const execShort =
+    lang === 'en' ? 'exec.' : lang === 'es' ? 'ejec.' : 'eseg.';
+
   return (
     <section
       aria-label="Simulazione Target R Fissi (Basata su RR Max)"
-      className="rounded-lg border border-[#1E2634] bg-[#121721]"
+      className="rounded-lg border border-[#1E2634] bg-[#121721] shadow-sm"
     >
       <button
         type="button"
@@ -256,7 +288,7 @@ export function FixedTargetSimulationCard({
                     : 'Simulazione Target R Fissi (Basata su RR Max)'}
               </h2>
               <span className="rounded border border-[#263042] bg-[#0B0E14] px-2 py-0.5 font-mono text-[10px] font-medium text-slate-400">
-                Solo Backtest
+                {backtestOnlyTag}
               </span>
             </div>
             <p className="mt-0.5 text-xs text-slate-400">
@@ -281,14 +313,14 @@ export function FixedTargetSimulationCard({
               ) : null}
               {totalSim.bestTarget !== null ? (
                 <span className="rounded border border-sky-500/40 bg-sky-500/15 px-2.5 py-1 font-mono text-[11px] font-semibold text-sky-300 tabular-nums whitespace-nowrap">
-                  Totale: {formatTargetLabel(totalSim.bestTarget)} ({formatR(totalSim.bestNetR)} ·{' '}
+                  {totalSummaryLabel}: {formatTargetLabel(totalSim.bestTarget)} ({formatR(totalSim.bestNetR)} ·{' '}
                   {totalSim.bestWinRatePct.toFixed(1)}%)
                 </span>
               ) : null}
             </>
           ) : (
             <span className="rounded border border-[#263042] bg-[#0B0E14] px-2.5 py-1 font-mono text-[11px] text-slate-400">
-              Nessun dato Backtest
+              {noDataBadge}
             </span>
           )}
           <span className="inline-flex h-7 w-7 items-center justify-center rounded border border-[#263042] bg-[#0B0E14] text-slate-300">
@@ -312,19 +344,31 @@ export function FixedTargetSimulationCard({
                 <span className="mx-2 text-slate-600">·</span>
                 <span className="text-slate-300">BE / Unfilled / RR Max &lt; X → 0 R</span>
               </div>
-              <div className="text-[10px] text-slate-400">
-                <span className="font-semibold text-emerald-300">TOP</span>{' '}
-                {lang === 'en'
-                  ? '= Best Sustainability Score (Net R × √Win Rate ÷ √Max Consec. Losses)'
-                  : lang === 'es'
-                    ? '= Mejor Puntuación de Sostenibilidad (Net R × √Win Rate ÷ √Pérdidas Consec.)'
-                    : '= Miglior Sostenibilità (Net R × √Win Rate ÷ √Max Loss Consec.)'}
+              <div className="flex items-center gap-1.5 text-[10px] text-slate-400">
+                <span>
+                  <span className="font-semibold text-emerald-300">TOP</span>{' '}
+                  {lang === 'en'
+                    ? '= Best Sustainability Score (Net R × √Win Rate ÷ √Max Consec. Losses)'
+                    : lang === 'es'
+                      ? '= Mejor Puntuación de Sostenibilidad (Net R × √Win Rate ÷ √Pérdidas Consec.)'
+                      : '= Miglior Sostenibilità (Net R × √Win Rate ÷ √Max Loss Consec.)'}
+                </span>
+                <InfoTooltip
+                  align="left"
+                  text={
+                    lang === 'en'
+                      ? 'Higher Sustainability Score favors targets with high Net R and Win Rate while penalizing long losing streaks.'
+                      : lang === 'es'
+                        ? 'Una puntuación mayor premia Net R y Win Rate altos mientras penaliza rachas negativas largas.'
+                        : 'Il punteggio TOP premia Net R e Win Rate elevati penalizzando le serie consecutive di Stop Loss.'
+                  }
+                />
               </div>
             </div>
 
             {assetFilter === 'ALL' && availableAssets.length > 0 ? (
               <label className="inline-flex items-center gap-2 text-xs text-slate-300">
-                <span className="text-[11px] text-slate-400">Asset Selezionato:</span>
+                <span className="text-[11px] text-slate-400">{selectedAssetLabel}:</span>
                 <select
                   value={effectiveAsset}
                   onChange={(e) => setLocalSelectedAsset(e.target.value)}
@@ -342,21 +386,25 @@ export function FixedTargetSimulationCard({
 
           {!hasData ? (
             <div className="flex h-24 items-center justify-center rounded-md border border-dashed border-[#263042] bg-[#0B0E14]/60 text-xs text-slate-400">
-              Nessun trade di Backtest disponibile per eseguire la simulazione.
+              {lang === 'en'
+                ? 'No Backtest trades available to run the simulation.'
+                : lang === 'es'
+                  ? 'No hay trades de Backtest disponibles para ejecutar la simulación.'
+                  : 'Nessun trade di Backtest disponibile per eseguire la simulazione.'}
             </div>
           ) : (
             <div className="overflow-x-auto rounded-md border border-[#1E2634] bg-[#0B0E14]/60">
               <table className="w-full border-collapse text-left text-xs">
                 <thead>
                   <tr className="border-b border-[#1E2634] bg-[#0B0E14] text-slate-400">
-                    <th className="px-4 py-3 whitespace-nowrap">Target R Fisso</th>
+                    <th className="px-4 py-3 whitespace-nowrap">{fixedTargetHeader}</th>
                     <th className="border-l border-[#1E2634] px-4 py-3 text-right whitespace-nowrap">
                       <div>
-                        Asset Selezionato{' '}
+                        {selectedAssetLabel}{' '}
                         <span className="font-mono text-sky-300">({effectiveAsset})</span>
                       </div>
                       <div className="font-mono text-[10px] font-normal text-slate-500">
-                        Net R · {selectedSim.executedCount} eseg.
+                        Net R · {selectedSim.executedCount} {execShort}
                       </div>
                     </th>
                     <th className="px-4 py-3 text-right whitespace-nowrap">
@@ -372,21 +420,21 @@ export function FixedTargetSimulationCard({
                       </div>
                     </th>
                     <th className="border-l border-[#1E2634] px-4 py-3 text-right whitespace-nowrap">
-                      <div>Tutti gli Asset (Totale)</div>
+                      <div>{allAssetsTotalLabel}</div>
                       <div className="font-mono text-[10px] font-normal text-slate-500">
-                        Net R · {totalSim.executedCount} eseg.
+                        Net R · {totalSim.executedCount} {execShort}
                       </div>
                     </th>
                     <th className="px-4 py-3 text-right whitespace-nowrap">
                       <div>Win Rate %</div>
                       <div className="font-mono text-[10px] font-normal text-slate-500">
-                        (Totale)
+                        ({totalSummaryLabel})
                       </div>
                     </th>
                     <th className="px-4 py-3 text-right whitespace-nowrap">
                       <div>{maxLossHeader}</div>
                       <div className="font-mono text-[10px] font-normal text-slate-500">
-                        (Totale)
+                        ({totalSummaryLabel})
                       </div>
                     </th>
                   </tr>
@@ -535,4 +583,4 @@ export function FixedTargetSimulationCard({
       ) : null}
     </section>
   );
-}
+});

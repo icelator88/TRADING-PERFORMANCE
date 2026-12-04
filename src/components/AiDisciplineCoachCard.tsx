@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { memo, useEffect, useMemo, useState } from 'react';
 import { ArrowUpRight, Sparkles } from 'lucide-react';
 import type { Language, PerformanceStats, TradeRecord } from '../types/trading';
 import {
@@ -7,6 +7,7 @@ import {
   requestAiDisciplineCoachFeedback,
 } from '../utils/aiDisciplineCoach';
 import { formatDisplayDate } from '../utils/calculations';
+import { InfoTooltip } from './InfoTooltip';
 
 interface AiDisciplineCoachCardProps {
   lang: Language;
@@ -23,7 +24,7 @@ interface AiDisciplineCoachCardProps {
   onLastMistakeClick?: (mistake: LastMistakeInfo) => void;
 }
 
-export function AiDisciplineCoachCard({
+export const AiDisciplineCoachCard = memo(function AiDisciplineCoachCard({
   lang,
   assetFilter,
   selectedSetup,
@@ -111,7 +112,7 @@ export function AiDisciplineCoachCard({
   return (
     <section
       aria-label="AI Discipline & Execution Coach"
-      className="rounded-lg border border-sky-500/35 bg-[#121721] p-6"
+      className="rounded-lg border border-sky-500/35 bg-[#121721] p-6 shadow-sm"
     >
       <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[#1E2634] pb-4">
         <div>
@@ -139,8 +140,18 @@ export function AiDisciplineCoachCard({
       <div className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-3">
         {/* KPI 1: Mechanical Adherence Score */}
         <div className="rounded-md border border-[#1E2634] bg-[#0B0E14] p-4">
-          <div className="text-xs font-medium text-slate-400">
-            Mechanical Adherence Score
+          <div className="flex items-center gap-1.5 text-xs font-medium text-slate-400">
+            <span>Mechanical Adherence Score</span>
+            <InfoTooltip
+              align="left"
+              text={
+                lang === 'en'
+                  ? 'Starts at 100 and deducts penalties for behavioral missed trades, unplanned extra trades, Backtest vs Real discrepancies, and execution-mistake notes. Conscious skips (CONSAPEVOLE / PAUSA LAVORO) are excluded.'
+                  : lang === 'es'
+                    ? 'Parte de 100 y penaliza trades perdidos por conducta, trades extra fuera de plan, discrepancias y notas de error. Excluye skips CONSAPEVOLE / PAUSA LAVORO.'
+                    : 'Parte da 100 e penalizza trade mancati comportamentali, extra fuori piano, discrepanze Backtest vs Reale e note di errore. Esclude gli skip CONSAPEVOLE e PAUSA LAVORO.'
+              }
+            />
           </div>
           <div className="mt-2 flex items-baseline gap-2.5">
             <span
@@ -229,8 +240,18 @@ export function AiDisciplineCoachCard({
 
         {/* KPI 3: Estimated Mistake Probability */}
         <div className="rounded-md border border-[#1E2634] bg-[#0B0E14] p-4">
-          <div className="text-xs font-medium text-slate-400">
-            Probabilità Errore Esecutivo
+          <div className="flex items-center gap-1.5 text-xs font-medium text-slate-400">
+            <span>Probabilità Errore Esecutivo</span>
+            <InfoTooltip
+              align="right"
+              text={
+                lang === 'en'
+                  ? 'Weighted risk estimate combining global error rate, recent unforced errors, and recurring operational mistake tags.'
+                  : lang === 'es'
+                    ? 'Estimación ponderada que combina la tasa global de errores, los errores recientes y las etiquetas operativas detectadas.'
+                    : 'Stima ponderata basata su tasso di errore complessivo, errori recenti non forzati e tag di errore nelle note.'
+              }
+            />
           </div>
           <div
             className={`mt-2 font-mono text-2xl font-bold tabular-nums ${probColorClass}`}
@@ -289,4 +310,4 @@ export function AiDisciplineCoachCard({
       ) : null}
     </section>
   );
-}
+});

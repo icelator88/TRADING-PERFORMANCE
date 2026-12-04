@@ -153,7 +153,7 @@ service cloud.firestore {
         && data.riskPct <= 100
         && data.outcome is string
         && data.outcome.size() <= 16
-        && data.outcome in ['TP', 'STOP LOSS', 'BE', 'UNFILLED']
+        && data.outcome in ['TP', 'STOP LOSS', 'BE', 'PARZIALE', 'UNFILLED']
         && data.netR is number
         && data.netR >= -1000
         && data.netR <= 10000

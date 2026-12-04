@@ -108,6 +108,17 @@ export function TradeModal({
     setSaveError('');
   }, [isOpen, editingTrade, initialCategory]);
 
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !saving) {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, saving, onClose]);
+
   if (!isOpen) return null;
 
   const setupOptions = Array.from(new Set(COMPACT_SETUPS));
@@ -134,7 +145,7 @@ export function TradeModal({
     notes,
     tradingViewUrl,
     extraColumns: editingTrade?.extraColumns,
-    createdAt: editingTrade?.createdAt || Date.now(),
+    createdAt: editingTrade?.createdAt || 0,
   });
 
   const handleSubmit = async (e: FormEvent) => {
@@ -182,8 +193,14 @@ export function TradeModal({
       role="dialog"
       aria-modal="true"
       aria-labelledby="trade-modal-title"
+      onClick={() => {
+        if (!saving) onClose();
+      }}
     >
-      <div className="flex max-h-[92vh] w-full max-w-3xl flex-col rounded-lg border border-[#263042] bg-[#121721] shadow-2xl">
+      <div
+        className="flex max-h-[92vh] w-full max-w-3xl flex-col rounded-lg border border-[#263042] bg-[#121721] shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
         <div className="flex items-center justify-between border-b border-[#1E2634] px-6 py-4">
           <h2 id="trade-modal-title" className="text-base font-semibold text-slate-100">
             {editingTrade ? t.modal.editTradeTitle : t.modal.newTradeTitle}
@@ -205,7 +222,13 @@ export function TradeModal({
               </label>
               <select
                 value={category}
-                onChange={(e) => setCategory(e.target.value as TradeCategory)}
+                onChange={(e) => {
+                  const nextCat = e.target.value as TradeCategory;
+                  setCategory(nextCat);
+                  if (nextCat !== 'backtest' && outcome === 'PARZIALE') {
+                    setOutcome('BE');
+                  }
+                }}
                 className="w-full rounded-md border border-[#263042] bg-[#0B0E14] px-3 py-2 font-medium text-slate-100"
               >
                 <option value="backtest">{t.modal.catBacktest}</option>
@@ -302,6 +325,9 @@ export function TradeModal({
                 className="w-full rounded-md border border-[#263042] bg-[#0B0E14] px-3 py-2 font-mono text-slate-100"
               >
                 <option value="TP">TP</option>
+                {category === 'backtest' ? (
+                  <option value="PARZIALE">PARZIALE</option>
+                ) : null}
                 <option value="STOP LOSS">STOP LOSS</option>
                 <option value="BE">BE</option>
                 <option value="UNFILLED">UNFILLED</option>

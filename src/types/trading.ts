@@ -6,7 +6,7 @@ export type TradeCategory = 'backtest' | 'live' | 'missed';
 
 export type BiasType = 'LONG' | 'SHORT';
 
-export type OutcomeType = 'TP' | 'STOP LOSS' | 'BE' | 'UNFILLED';
+export type OutcomeType = 'TP' | 'STOP LOSS' | 'BE' | 'PARZIALE' | 'UNFILLED';
 
 export const COMPACT_SETUPS = [
   'S1',
@@ -142,6 +142,9 @@ export interface PerformanceStats {
   totalTrades: number;
   executedTradesCount: number;
   wins: number;
+  partials: number;
+  winningPartials: number;
+  losingPartials: number;
   losses: number;
   breakevens: number;
   unfilled: number;

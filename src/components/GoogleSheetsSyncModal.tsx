@@ -112,9 +112,25 @@ export function GoogleSheetsSyncModal({
     }
   }, [isOpen, defaultCategory]);
 
-  if (!isOpen) return null;
-
   const isBusy = savingSource || syncingAll || syncingId !== null || deletingId !== null;
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (pendingConfirm) {
+        setPendingConfirm(null);
+        return;
+      }
+      if (!syncingAll && syncingId === null) {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, pendingConfirm, syncingAll, syncingId, onClose]);
+
+  if (!isOpen) return null;
   const assetSuggestions = Array.from(
     new Set([...knownAssets, ...customAssets, ...COMMON_ASSETS]),
   ).sort();

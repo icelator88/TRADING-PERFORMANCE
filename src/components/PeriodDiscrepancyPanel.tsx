@@ -1,4 +1,4 @@
-import { useMemo, useState, type KeyboardEvent } from 'react';
+import { memo, useMemo, useState, type KeyboardEvent } from 'react';
 import { Check, ExternalLink, Filter, Pencil, X } from 'lucide-react';
 import type {
   BiasType,
@@ -14,6 +14,7 @@ import {
   generateTradeId,
   roundTo,
 } from '../utils/calculations';
+import { InfoTooltip } from './InfoTooltip';
 
 interface PeriodDiscrepancyPanelProps {
   lang: Language;
@@ -96,11 +97,13 @@ function formatOutcomeBadge(trade: TradeRecord | null) {
   const outcomeColor =
     trade.outcome === 'TP'
       ? 'text-emerald-400'
-      : trade.outcome === 'STOP LOSS'
-        ? 'text-rose-400'
-        : trade.outcome === 'UNFILLED'
-          ? 'text-slate-400'
-          : 'text-amber-400';
+      : trade.outcome === 'PARZIALE'
+        ? 'text-cyan-300'
+        : trade.outcome === 'STOP LOSS'
+          ? 'text-rose-400'
+          : trade.outcome === 'UNFILLED'
+            ? 'text-slate-400'
+            : 'text-amber-400';
 
   const rColor =
     trade.netR > 0
@@ -117,7 +120,7 @@ function formatOutcomeBadge(trade: TradeRecord | null) {
   );
 }
 
-export function PeriodDiscrepancyPanel({
+export const PeriodDiscrepancyPanel = memo(function PeriodDiscrepancyPanel({
   lang,
   pnlMode,
   selectedPeriod,
@@ -190,6 +193,17 @@ export function PeriodDiscrepancyPanel({
         const fallbackTp =
           row.btTrade && row.btTrade.netR > 0 ? row.btTrade.netR : 2;
         setDraftNetR(String(fallbackTp));
+      }
+      return;
+    }
+    if (nextVal === 'PARZIALE') {
+      const cur = Number(draftNetR);
+      if (!Number.isFinite(cur) || cur === 0) {
+        const fallbackPartial =
+          row.btTrade && Number.isFinite(row.btTrade.netR) && row.btTrade.netR !== 0
+            ? row.btTrade.netR
+            : 0.5;
+        setDraftNetR(String(fallbackPartial));
       }
     }
   };
@@ -617,7 +631,7 @@ export function PeriodDiscrepancyPanel({
   return (
     <section
       aria-label="Dettaglio & Scostamento Periodo"
-      className="rounded-lg border border-[#1E2634] bg-[#121721] p-5"
+      className="rounded-lg border border-[#1E2634] bg-[#121721] p-5 shadow-sm"
     >
       <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[#1E2634] pb-4">
         <div>
@@ -694,11 +708,23 @@ export function PeriodDiscrepancyPanel({
                 {formatR(periodLiveNetR)}
               </span>
             </span>
-            <span className="text-slate-400">
-              Scostamento:{' '}
-              <span className={periodDeltaR >= 0 ? 'font-semibold text-emerald-400' : 'font-semibold text-amber-400'}>
-                {formatR(periodDeltaR)}
+            <span className="inline-flex items-center gap-1.5 text-slate-400">
+              <span>
+                {lang === 'en' ? 'Gap:' : lang === 'es' ? 'Diferencia:' : 'Scostamento:'}{' '}
+                <span className={periodDeltaR >= 0 ? 'font-semibold text-emerald-400' : 'font-semibold text-amber-400'}>
+                  {formatR(periodDeltaR)}
+                </span>
               </span>
+              <InfoTooltip
+                align="center"
+                text={
+                  lang === 'en'
+                    ? 'Period Gap = Real Journal Net R − Backtest Net R (excluding PAUSA LAVORO and conscious CONSAPEVOLE skips).'
+                    : lang === 'es'
+                      ? 'Diferencia = Journal Reale Net R − Backtest Net R (excluyendo PAUSA LAVORO y skips CONSAPEVOLE).'
+                      : 'Scostamento = Journal Reale Net R − Backtest Net R (esclusi PAUSA LAVORO e skip CONSAPEVOLE).'
+                }
+              />
             </span>
           </div>
           <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-400">
@@ -855,6 +881,7 @@ export function PeriodDiscrepancyPanel({
                               <option value="">— Non eseguito —</option>
                             ) : null}
                             <option value="TP">TP</option>
+                            <option value="PARZIALE">PARZIALE</option>
                             <option value="STOP LOSS">STOP LOSS</option>
                             <option value="BE">BE</option>
                             <option value="UNFILLED">UNFILLED</option>
@@ -1000,4 +1027,4 @@ export function PeriodDiscrepancyPanel({
       )}
     </section>
   );
-}
+});

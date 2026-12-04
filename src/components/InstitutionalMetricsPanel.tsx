@@ -1,7 +1,8 @@
-import { useState } from 'react';
-import { BarChart3, HelpCircle, ShieldCheck, Sliders, TrendingUp } from 'lucide-react';
+import { memo, useMemo, useState } from 'react';
+import { BarChart3, ShieldCheck, Sliders, TrendingUp } from 'lucide-react';
 import type { Language, PerformanceStats } from '../types/trading';
 import { formatDisplayDate, formatPct, formatR } from '../utils/calculations';
+import { InfoTooltip } from './InfoTooltip';
 
 interface InstitutionalMetricsPanelProps {
   stats: PerformanceStats;
@@ -16,21 +17,6 @@ interface InstitutionalMetricsPanelProps {
   onPnlModeChange?: (mode: 'monthly' | 'daily') => void;
   selectedPeriod?: string | null;
   onSelectPeriod?: (period: string, mode: 'monthly' | 'daily') => void;
-}
-
-interface MetricTooltipProps {
-  text: string;
-}
-
-function MetricTooltip({ text }: MetricTooltipProps) {
-  return (
-    <span className="group relative inline-flex items-center cursor-help" tabIndex={0}>
-      <HelpCircle className="h-3.5 w-3.5 text-slate-500 transition-colors group-hover:text-slate-300" />
-      <span className="pointer-events-none invisible absolute bottom-full left-1/2 z-40 mb-2 w-60 -translate-x-1/2 rounded-md border border-[#263042] bg-[#0B0E14] px-3 py-2 text-[11px] leading-relaxed font-normal text-slate-200 opacity-0 shadow-xl transition-opacity group-hover:visible group-hover:opacity-100 group-focus-visible:visible group-focus-visible:opacity-100">
-        {text}
-      </span>
-    </span>
-  );
 }
 
 const LABELS = {
@@ -134,6 +120,57 @@ const LABELS = {
     monthly: 'Monthly',
     daily: 'Daily',
     emptyPnl: 'No trades available to render the period PnL distribution.',
+    tradesLabel: 'trades',
+  },
+  es: {
+    metricCol: 'Métrica',
+    cardA: 'Rentabilidad y Expectancy',
+    grossWin: 'Beneficio Bruto (Wins)',
+    tipGrossWin: 'Suma de múltiplos R realizados en todas las operaciones cerradas en positivo (> 0 R).',
+    grossLoss: 'Pérdida Bruta (Losses)',
+    tipGrossLoss: 'Valor absoluto de los múltiplos R perdidos en operaciones cerradas en negativo (< 0 R).',
+    profitFactor: 'Profit Factor',
+    tipPf: 'Relación entre Beneficio Bruto R y Pérdida Bruta absoluta R. Valores > 1.50 indican un edge sólido.',
+    expectancy: 'Expectancy por Trade',
+    tipExp: 'Expectativa matemática media por operación: R Neto / Operaciones Totales.',
+    cagr: 'CAGR Estimado',
+    tipCagr: 'Tasa de crecimiento anual compuesta estimada desde los retornos % reales (requiere >= 14 días).',
+    netReturn: 'Retorno Neto %',
+    tipNetRet: 'Rentabilidad porcentual compuesta acumulada sobre el riesgo configurado por operación.',
+
+    cardB: 'Ejecución y Consistencia',
+    avgWin: 'Ganancia Media (Avg Win)',
+    tipAvgWin: 'Media en R de todas las operaciones ganadoras.',
+    avgLoss: 'Pérdida Media (Avg Loss)',
+    tipAvgLoss: 'Media absoluta en R de todas las operaciones perdedoras.',
+    payoff: 'Payoff Ratio (R:R Medio)',
+    tipPayoff: 'Relación entre Ganancia Media R y Pérdida Media R (Avg Win / Avg Loss).',
+    maxWinStreak: 'Máx. Racha Positiva',
+    tipWinStreak: 'Mayor número de operaciones consecutivas cerradas en positivo.',
+    maxLossStreak: 'Máx. Racha Negativa',
+    tipLossStreak: 'Mayor número de operaciones consecutivas cerradas en pérdida.',
+    bestWorst: 'Mejor / Peor Trade',
+    tipBestWorst: 'Mejor y peor operación individual registrada en el historial filtrado.',
+
+    cardC: 'Ratios Institucionales Risk-Adjusted',
+    sharpe: 'Sharpe Ratio',
+    tipSharpe: 'Retorno medio anualizado dividido por la desviación estándar muestral (Risk-Free = 0).',
+    sortino: 'Sortino Ratio',
+    tipSortino: 'Como el Sharpe Ratio, pero penaliza únicamente la volatilidad negativa (< 0%).',
+    calmar: 'Calmar Ratio',
+    tipCalmar: 'Relación entre CAGR % anualizado y Max Drawdown % compuesto desde el pico.',
+    recovery: 'Recovery Factor',
+    tipRecovery: 'R Neto total dividido por el Max Drawdown (R). Mide la capacidad de recuperación.',
+    ror: 'Risk of Ruin Estimado (20R)',
+    tipRor: 'Probabilidad teórica de sufrir un drawdown crítico de 20R según Win Rate, Payoff Ratio y edge.',
+    maxDdPct: 'Max Drawdown (% / R)',
+    tipMaxDd: 'Máxima caída desde el pico de equity expresada en unidades R y % compuesto.',
+
+    pnlTitle: 'Distribución PnL (R)',
+    pnlSub: 'R neto agregado por período.',
+    monthly: 'Mensual',
+    daily: 'Diario',
+    emptyPnl: 'No hay datos disponibles para mostrar la distribución PnL.',
     tradesLabel: 'trades',
   },
 } as const;
@@ -265,7 +302,7 @@ function formatStatsDisplay(s: PerformanceStats, compact = false) {
   };
 }
 
-export function InstitutionalMetricsPanel({
+export const InstitutionalMetricsPanel = memo(function InstitutionalMetricsPanel({
   stats,
   pnlPrimaryStats,
   comparisonStats,
@@ -300,7 +337,7 @@ export function InstitutionalMetricsPanel({
     comparisonTradesCount?: number;
   } | null>(null);
 
-  const l = lang === 'en' ? LABELS.en : LABELS.it;
+  const l = LABELS[lang] ?? LABELS.it;
   const isComparison = Boolean(comparisonStats);
   const primaryFmt = formatStatsDisplay(stats, isComparison);
   const compFmt = comparisonStats ? formatStatsDisplay(comparisonStats, true) : null;
@@ -316,27 +353,28 @@ export function InstitutionalMetricsPanel({
       : comparisonStats.dailyBuckets
     : [];
 
-  const mergedBuckets = (() => {
+  const mergedBuckets = useMemo(() => {
     const primaryMap = new Map(primaryBuckets.map((b) => [b.period, b]));
     const compMap = new Map(compBuckets.map((b) => [b.period, b]));
     const allPeriods = Array.from(
       new Set([...primaryMap.keys(), ...compMap.keys()]),
     ).sort((a, b) => a.localeCompare(b));
 
-    return allPeriods.map((period) => {
-      const p = primaryMap.get(period) ?? null;
-      const c = compMap.get(period) ?? null;
-      return {
-        period,
-        primary: p,
-        comparison: c,
-      };
-    });
-  })();
+    return allPeriods.map((period) => ({
+      period,
+      primary: primaryMap.get(period) ?? null,
+      comparison: compMap.get(period) ?? null,
+    }));
+  }, [primaryBuckets, compBuckets]);
 
-  const visibleMerged =
-    pnlMode === 'monthly' ? mergedBuckets : mergedBuckets.slice(-45);
-  const visiblePeriodKeys = visibleMerged.map((m) => m.period);
+  const visibleMerged = useMemo(
+    () => (pnlMode === 'monthly' ? mergedBuckets : mergedBuckets.slice(-45)),
+    [pnlMode, mergedBuckets],
+  );
+  const visiblePeriodKeys = useMemo(
+    () => visibleMerged.map((m) => m.period),
+    [visibleMerged],
+  );
   const requestedSelectedPeriod =
     controlledSelectedPeriod !== undefined ? controlledSelectedPeriod : internalSelectedPeriod;
   const effectiveSelectedPeriod =
@@ -352,12 +390,16 @@ export function InstitutionalMetricsPanel({
     }
   };
 
-  const maxAbsR = Math.max(
-    1,
-    ...visibleMerged.flatMap((item) => [
-      Math.abs(item.primary?.netR ?? 0),
-      Math.abs(item.comparison?.netR ?? 0),
-    ]),
+  const maxAbsR = useMemo(
+    () =>
+      Math.max(
+        1,
+        ...visibleMerged.flatMap((item) => [
+          Math.abs(item.primary?.netR ?? 0),
+          Math.abs(item.comparison?.netR ?? 0),
+        ]),
+      ),
+    [visibleMerged],
   );
 
   const renderColumnHeaders = () => {
@@ -380,7 +422,7 @@ export function InstitutionalMetricsPanel({
         }`}
       >
         {/* Card A: Profitability & Expectancy */}
-        <section className="rounded-lg border border-[#1E2634] bg-[#121721] p-5">
+        <section className="rounded-lg border border-[#1E2634] bg-[#121721] p-5 shadow-sm transition-colors hover:border-[#263042]">
           <div className="mb-3 flex items-center justify-between border-b border-[#1E2634] pb-3">
             <h3 className="text-sm font-semibold text-slate-100">
               {titlePrefix ? `${titlePrefix} · ` : ''}
@@ -394,7 +436,7 @@ export function InstitutionalMetricsPanel({
               <div className="grid grid-cols-[minmax(0,1fr)_82px_92px] items-center gap-2 py-2.5">
                 <dt className="flex items-center gap-1.5 text-slate-400">
                   <span className="truncate">{l.grossWin}</span>
-                  <MetricTooltip text={l.tipGrossWin} />
+                  <InfoTooltip align="left" text={l.tipGrossWin} />
                 </dt>
                 <dd className="text-right font-mono font-semibold text-emerald-400 tabular-nums whitespace-nowrap">
                   +{stats.grossWinR.toFixed(2)} R
@@ -406,7 +448,7 @@ export function InstitutionalMetricsPanel({
               <div className="grid grid-cols-[minmax(0,1fr)_82px_92px] items-center gap-2 py-2.5">
                 <dt className="flex items-center gap-1.5 text-slate-400">
                   <span className="truncate">{l.grossLoss}</span>
-                  <MetricTooltip text={l.tipGrossLoss} />
+                  <InfoTooltip align="left" text={l.tipGrossLoss} />
                 </dt>
                 <dd className="text-right font-mono font-semibold text-rose-400 tabular-nums whitespace-nowrap">
                   {stats.grossLossR > 0 ? `-${stats.grossLossR.toFixed(2)} R` : '0.00 R'}
@@ -420,7 +462,7 @@ export function InstitutionalMetricsPanel({
               <div className="grid grid-cols-[minmax(0,1fr)_82px_92px] items-center gap-2 py-2.5">
                 <dt className="flex items-center gap-1.5 text-slate-400">
                   <span className="truncate">{l.profitFactor}</span>
-                  <MetricTooltip text={l.tipPf} />
+                  <InfoTooltip align="left" text={l.tipPf} />
                 </dt>
                 <dd
                   className={`text-right font-mono font-semibold tabular-nums whitespace-nowrap ${
@@ -448,7 +490,7 @@ export function InstitutionalMetricsPanel({
               <div className="grid grid-cols-[minmax(0,1fr)_82px_92px] items-center gap-2 py-2.5">
                 <dt className="flex items-center gap-1.5 text-slate-400">
                   <span className="truncate">{l.expectancy}</span>
-                  <MetricTooltip text={l.tipExp} />
+                  <InfoTooltip align="left" text={l.tipExp} />
                 </dt>
                 <dd
                   className={`text-right font-mono font-semibold tabular-nums whitespace-nowrap ${
@@ -468,7 +510,7 @@ export function InstitutionalMetricsPanel({
               <div className="grid grid-cols-[minmax(0,1fr)_82px_92px] items-center gap-2 py-2.5">
                 <dt className="flex items-center gap-1.5 text-slate-400">
                   <span className="truncate">{l.cagr}</span>
-                  <MetricTooltip text={l.tipCagr} />
+                  <InfoTooltip align="left" text={l.tipCagr} />
                 </dt>
                 <dd className="text-right font-mono font-semibold text-slate-100 tabular-nums whitespace-nowrap">
                   {primaryFmt.cagrText}
@@ -480,7 +522,7 @@ export function InstitutionalMetricsPanel({
               <div className="grid grid-cols-[minmax(0,1fr)_82px_92px] items-center gap-2 py-2.5">
                 <dt className="flex items-center gap-1.5 text-slate-400">
                   <span className="truncate">{l.netReturn}</span>
-                  <MetricTooltip text={l.tipNetRet} />
+                  <InfoTooltip align="left" text={l.tipNetRet} />
                 </dt>
                 <dd
                   className={`text-right font-mono font-semibold tabular-nums whitespace-nowrap ${
@@ -503,7 +545,7 @@ export function InstitutionalMetricsPanel({
               <div className="flex items-center justify-between py-2.5">
                 <dt className="flex items-center gap-1.5 text-slate-400">
                   <span>{l.grossWin}</span>
-                  <MetricTooltip text={l.tipGrossWin} />
+                  <InfoTooltip align="left" text={l.tipGrossWin} />
                 </dt>
                 <dd className="font-mono font-semibold text-emerald-400 tabular-nums">
                   +{stats.grossWinR.toFixed(2)} R
@@ -512,7 +554,7 @@ export function InstitutionalMetricsPanel({
               <div className="flex items-center justify-between py-2.5">
                 <dt className="flex items-center gap-1.5 text-slate-400">
                   <span>{l.grossLoss}</span>
-                  <MetricTooltip text={l.tipGrossLoss} />
+                  <InfoTooltip align="left" text={l.tipGrossLoss} />
                 </dt>
                 <dd className="font-mono font-semibold text-rose-400 tabular-nums">
                   {stats.grossLossR > 0 ? `-${stats.grossLossR.toFixed(2)} R` : '0.00 R'}
@@ -521,7 +563,7 @@ export function InstitutionalMetricsPanel({
               <div className="flex items-center justify-between py-2.5">
                 <dt className="flex items-center gap-1.5 text-slate-400">
                   <span>{l.profitFactor}</span>
-                  <MetricTooltip text={l.tipPf} />
+                  <InfoTooltip align="left" text={l.tipPf} />
                 </dt>
                 <dd
                   className={`font-mono font-semibold tabular-nums ${
@@ -538,7 +580,7 @@ export function InstitutionalMetricsPanel({
               <div className="flex items-center justify-between py-2.5">
                 <dt className="flex items-center gap-1.5 text-slate-400">
                   <span>{l.expectancy}</span>
-                  <MetricTooltip text={l.tipExp} />
+                  <InfoTooltip align="left" text={l.tipExp} />
                 </dt>
                 <dd
                   className={`font-mono font-semibold tabular-nums ${
@@ -551,7 +593,7 @@ export function InstitutionalMetricsPanel({
               <div className="flex items-center justify-between py-2.5">
                 <dt className="flex items-center gap-1.5 text-slate-400">
                   <span>{l.cagr}</span>
-                  <MetricTooltip text={l.tipCagr} />
+                  <InfoTooltip align="left" text={l.tipCagr} />
                 </dt>
                 <dd className="font-mono font-semibold text-slate-100 tabular-nums">
                   {primaryFmt.cagrText}
@@ -560,7 +602,7 @@ export function InstitutionalMetricsPanel({
               <div className="flex items-center justify-between py-2.5">
                 <dt className="flex items-center gap-1.5 text-slate-400">
                   <span>{l.netReturn}</span>
-                  <MetricTooltip text={l.tipNetRet} />
+                  <InfoTooltip align="left" text={l.tipNetRet} />
                 </dt>
                 <dd
                   className={`font-mono font-semibold tabular-nums ${
@@ -575,7 +617,7 @@ export function InstitutionalMetricsPanel({
         </section>
 
         {/* Card B: Execution & Consistency */}
-        <section className="rounded-lg border border-[#1E2634] bg-[#121721] p-5">
+        <section className="rounded-lg border border-[#1E2634] bg-[#121721] p-5 shadow-sm transition-colors hover:border-[#263042]">
           <div className="mb-3 flex items-center justify-between border-b border-[#1E2634] pb-3">
             <h3 className="text-sm font-semibold text-slate-100">{l.cardB}</h3>
             <Sliders className="h-4 w-4 text-sky-400" />
@@ -586,7 +628,7 @@ export function InstitutionalMetricsPanel({
               <div className="grid grid-cols-[minmax(0,1fr)_82px_92px] items-center gap-2 py-2.5">
                 <dt className="flex items-center gap-1.5 text-slate-400">
                   <span className="truncate">{l.avgWin}</span>
-                  <MetricTooltip text={l.tipAvgWin} />
+                  <InfoTooltip align="left" text={l.tipAvgWin} />
                 </dt>
                 <dd className="text-right font-mono font-semibold text-emerald-400 tabular-nums whitespace-nowrap">
                   +{stats.avgWinR.toFixed(2)} R
@@ -598,7 +640,7 @@ export function InstitutionalMetricsPanel({
               <div className="grid grid-cols-[minmax(0,1fr)_82px_92px] items-center gap-2 py-2.5">
                 <dt className="flex items-center gap-1.5 text-slate-400">
                   <span className="truncate">{l.avgLoss}</span>
-                  <MetricTooltip text={l.tipAvgLoss} />
+                  <InfoTooltip align="left" text={l.tipAvgLoss} />
                 </dt>
                 <dd className="text-right font-mono font-semibold text-rose-400 tabular-nums whitespace-nowrap">
                   {stats.avgLossR > 0 ? `-${stats.avgLossR.toFixed(2)} R` : '0.00 R'}
@@ -612,7 +654,7 @@ export function InstitutionalMetricsPanel({
               <div className="grid grid-cols-[minmax(0,1fr)_82px_92px] items-center gap-2 py-2.5">
                 <dt className="flex items-center gap-1.5 text-slate-400">
                   <span className="truncate">{l.payoff}</span>
-                  <MetricTooltip text={l.tipPayoff} />
+                  <InfoTooltip align="left" text={l.tipPayoff} />
                 </dt>
                 <dd className="text-right font-mono font-semibold text-slate-100 tabular-nums whitespace-nowrap">
                   {primaryFmt.payoffText}
@@ -624,7 +666,7 @@ export function InstitutionalMetricsPanel({
               <div className="grid grid-cols-[minmax(0,1fr)_82px_92px] items-center gap-2 py-2.5">
                 <dt className="flex items-center gap-1.5 text-slate-400">
                   <span className="truncate">{l.maxWinStreak}</span>
-                  <MetricTooltip text={l.tipWinStreak} />
+                  <InfoTooltip align="left" text={l.tipWinStreak} />
                 </dt>
                 <dd className="text-right font-mono font-semibold text-emerald-400 tabular-nums">
                   {stats.maxConsecutiveWins}
@@ -636,7 +678,7 @@ export function InstitutionalMetricsPanel({
               <div className="grid grid-cols-[minmax(0,1fr)_82px_92px] items-center gap-2 py-2.5">
                 <dt className="flex items-center gap-1.5 text-slate-400">
                   <span className="truncate">{l.maxLossStreak}</span>
-                  <MetricTooltip text={l.tipLossStreak} />
+                  <InfoTooltip align="left" text={l.tipLossStreak} />
                 </dt>
                 <dd className="text-right font-mono font-semibold text-rose-400 tabular-nums">
                   {stats.maxConsecutiveLosses}
@@ -648,7 +690,7 @@ export function InstitutionalMetricsPanel({
               <div className="grid grid-cols-[minmax(0,1fr)_82px_92px] items-center gap-2 py-2.5">
                 <dt className="flex items-center gap-1.5 text-slate-400">
                   <span className="truncate">{l.bestWorst}</span>
-                  <MetricTooltip text={l.tipBestWorst} />
+                  <InfoTooltip align="left" text={l.tipBestWorst} />
                 </dt>
                 <dd className="text-right font-mono text-[11px] leading-tight font-semibold tabular-nums">
                   <div className="text-emerald-400 whitespace-nowrap">{formatR(stats.bestTradeR)}</div>
@@ -669,7 +711,7 @@ export function InstitutionalMetricsPanel({
               <div className="flex items-center justify-between py-2.5">
                 <dt className="flex items-center gap-1.5 text-slate-400">
                   <span>{l.avgWin}</span>
-                  <MetricTooltip text={l.tipAvgWin} />
+                  <InfoTooltip align="left" text={l.tipAvgWin} />
                 </dt>
                 <dd className="font-mono font-semibold text-emerald-400 tabular-nums">
                   +{stats.avgWinR.toFixed(2)} R
@@ -678,7 +720,7 @@ export function InstitutionalMetricsPanel({
               <div className="flex items-center justify-between py-2.5">
                 <dt className="flex items-center gap-1.5 text-slate-400">
                   <span>{l.avgLoss}</span>
-                  <MetricTooltip text={l.tipAvgLoss} />
+                  <InfoTooltip align="left" text={l.tipAvgLoss} />
                 </dt>
                 <dd className="font-mono font-semibold text-rose-400 tabular-nums">
                   {stats.avgLossR > 0 ? `-${stats.avgLossR.toFixed(2)} R` : '0.00 R'}
@@ -687,7 +729,7 @@ export function InstitutionalMetricsPanel({
               <div className="flex items-center justify-between py-2.5">
                 <dt className="flex items-center gap-1.5 text-slate-400">
                   <span>{l.payoff}</span>
-                  <MetricTooltip text={l.tipPayoff} />
+                  <InfoTooltip align="left" text={l.tipPayoff} />
                 </dt>
                 <dd className="font-mono font-semibold text-slate-100 tabular-nums">
                   {primaryFmt.payoffText}
@@ -696,7 +738,7 @@ export function InstitutionalMetricsPanel({
               <div className="flex items-center justify-between py-2.5">
                 <dt className="flex items-center gap-1.5 text-slate-400">
                   <span>{l.maxWinStreak}</span>
-                  <MetricTooltip text={l.tipWinStreak} />
+                  <InfoTooltip align="left" text={l.tipWinStreak} />
                 </dt>
                 <dd className="font-mono font-semibold text-emerald-400 tabular-nums">
                   {stats.maxConsecutiveWins}
@@ -705,7 +747,7 @@ export function InstitutionalMetricsPanel({
               <div className="flex items-center justify-between py-2.5">
                 <dt className="flex items-center gap-1.5 text-slate-400">
                   <span>{l.maxLossStreak}</span>
-                  <MetricTooltip text={l.tipLossStreak} />
+                  <InfoTooltip align="left" text={l.tipLossStreak} />
                 </dt>
                 <dd className="font-mono font-semibold text-rose-400 tabular-nums">
                   {stats.maxConsecutiveLosses}
@@ -714,7 +756,7 @@ export function InstitutionalMetricsPanel({
               <div className="flex items-center justify-between py-2.5">
                 <dt className="flex items-center gap-1.5 text-slate-400">
                   <span>{l.bestWorst}</span>
-                  <MetricTooltip text={l.tipBestWorst} />
+                  <InfoTooltip align="left" text={l.tipBestWorst} />
                 </dt>
                 <dd className="font-mono font-semibold tabular-nums">
                   <span className="text-emerald-400">{formatR(stats.bestTradeR)}</span>
@@ -727,7 +769,7 @@ export function InstitutionalMetricsPanel({
         </section>
 
         {/* Card C: Institutional Risk-Adjusted Ratios */}
-        <section className="rounded-lg border border-[#1E2634] bg-[#121721] p-5">
+        <section className="rounded-lg border border-[#1E2634] bg-[#121721] p-5 shadow-sm transition-colors hover:border-[#263042]">
           <div className="mb-3 flex items-center justify-between border-b border-[#1E2634] pb-3">
             <h3 className="text-sm font-semibold text-slate-100">{l.cardC}</h3>
             <ShieldCheck className="h-4 w-4 text-sky-400" />
@@ -738,7 +780,7 @@ export function InstitutionalMetricsPanel({
               <div className="grid grid-cols-[minmax(0,1fr)_82px_92px] items-center gap-2 py-2.5">
                 <dt className="flex items-center gap-1.5 text-slate-400">
                   <span className="truncate">{l.sharpe}</span>
-                  <MetricTooltip text={l.tipSharpe} />
+                  <InfoTooltip align="left" text={l.tipSharpe} />
                 </dt>
                 <dd
                   className={`text-right font-mono font-semibold tabular-nums whitespace-nowrap ${
@@ -766,7 +808,7 @@ export function InstitutionalMetricsPanel({
               <div className="grid grid-cols-[minmax(0,1fr)_82px_92px] items-center gap-2 py-2.5">
                 <dt className="flex items-center gap-1.5 text-slate-400">
                   <span className="truncate">{l.sortino}</span>
-                  <MetricTooltip text={l.tipSortino} />
+                  <InfoTooltip align="left" text={l.tipSortino} />
                 </dt>
                 <dd className="text-right font-mono font-semibold text-slate-100 tabular-nums whitespace-nowrap">
                   {primaryFmt.sortinoText}
@@ -778,7 +820,7 @@ export function InstitutionalMetricsPanel({
               <div className="grid grid-cols-[minmax(0,1fr)_82px_92px] items-center gap-2 py-2.5">
                 <dt className="flex items-center gap-1.5 text-slate-400">
                   <span className="truncate">{l.calmar}</span>
-                  <MetricTooltip text={l.tipCalmar} />
+                  <InfoTooltip align="left" text={l.tipCalmar} />
                 </dt>
                 <dd className="text-right font-mono font-semibold text-slate-100 tabular-nums whitespace-nowrap">
                   {primaryFmt.calmarText}
@@ -790,7 +832,7 @@ export function InstitutionalMetricsPanel({
               <div className="grid grid-cols-[minmax(0,1fr)_82px_92px] items-center gap-2 py-2.5">
                 <dt className="flex items-center gap-1.5 text-slate-400">
                   <span className="truncate">{l.recovery}</span>
-                  <MetricTooltip text={l.tipRecovery} />
+                  <InfoTooltip align="left" text={l.tipRecovery} />
                 </dt>
                 <dd className="text-right font-mono font-semibold text-slate-100 tabular-nums whitespace-nowrap">
                   {primaryFmt.recoveryText}
@@ -802,7 +844,7 @@ export function InstitutionalMetricsPanel({
               <div className="grid grid-cols-[minmax(0,1fr)_82px_92px] items-center gap-2 py-2.5">
                 <dt className="flex items-center gap-1.5 text-slate-400">
                   <span className="truncate">{l.ror}</span>
-                  <MetricTooltip text={l.tipRor} />
+                  <InfoTooltip align="left" text={l.tipRor} />
                 </dt>
                 <dd
                   className={`text-right font-mono font-semibold tabular-nums whitespace-nowrap ${
@@ -830,7 +872,7 @@ export function InstitutionalMetricsPanel({
               <div className="grid grid-cols-[minmax(0,1fr)_82px_92px] items-center gap-2 py-2.5">
                 <dt className="flex items-center gap-1.5 text-slate-400">
                   <span className="truncate">{l.maxDdPct}</span>
-                  <MetricTooltip text={l.tipMaxDd} />
+                  <InfoTooltip align="left" text={l.tipMaxDd} />
                 </dt>
                 <dd className="text-right font-mono text-[11px] leading-tight font-semibold text-rose-400 tabular-nums">
                   <div className="whitespace-nowrap">-{stats.maxDrawdownR.toFixed(2)} R</div>
@@ -853,7 +895,7 @@ export function InstitutionalMetricsPanel({
               <div className="flex items-center justify-between py-2.5">
                 <dt className="flex items-center gap-1.5 text-slate-400">
                   <span>{l.sharpe}</span>
-                  <MetricTooltip text={l.tipSharpe} />
+                  <InfoTooltip align="left" text={l.tipSharpe} />
                 </dt>
                 <dd
                   className={`font-mono font-semibold tabular-nums ${
@@ -870,7 +912,7 @@ export function InstitutionalMetricsPanel({
               <div className="flex items-center justify-between py-2.5">
                 <dt className="flex items-center gap-1.5 text-slate-400">
                   <span>{l.sortino}</span>
-                  <MetricTooltip text={l.tipSortino} />
+                  <InfoTooltip align="left" text={l.tipSortino} />
                 </dt>
                 <dd className="font-mono font-semibold text-slate-100 tabular-nums">
                   {primaryFmt.sortinoText}
@@ -879,7 +921,7 @@ export function InstitutionalMetricsPanel({
               <div className="flex items-center justify-between py-2.5">
                 <dt className="flex items-center gap-1.5 text-slate-400">
                   <span>{l.calmar}</span>
-                  <MetricTooltip text={l.tipCalmar} />
+                  <InfoTooltip align="left" text={l.tipCalmar} />
                 </dt>
                 <dd className="font-mono font-semibold text-slate-100 tabular-nums">
                   {primaryFmt.calmarText}
@@ -888,7 +930,7 @@ export function InstitutionalMetricsPanel({
               <div className="flex items-center justify-between py-2.5">
                 <dt className="flex items-center gap-1.5 text-slate-400">
                   <span>{l.recovery}</span>
-                  <MetricTooltip text={l.tipRecovery} />
+                  <InfoTooltip align="left" text={l.tipRecovery} />
                 </dt>
                 <dd className="font-mono font-semibold text-slate-100 tabular-nums">
                   {primaryFmt.recoveryText}
@@ -897,7 +939,7 @@ export function InstitutionalMetricsPanel({
               <div className="flex items-center justify-between py-2.5">
                 <dt className="flex items-center gap-1.5 text-slate-400">
                   <span>{l.ror}</span>
-                  <MetricTooltip text={l.tipRor} />
+                  <InfoTooltip align="left" text={l.tipRor} />
                 </dt>
                 <dd
                   className={`font-mono font-semibold tabular-nums ${
@@ -914,7 +956,7 @@ export function InstitutionalMetricsPanel({
               <div className="flex items-center justify-between py-2.5">
                 <dt className="flex items-center gap-1.5 text-slate-400">
                   <span>{l.maxDdPct}</span>
-                  <MetricTooltip text={l.tipMaxDd} />
+                  <InfoTooltip align="left" text={l.tipMaxDd} />
                 </dt>
                 <dd className="font-mono font-semibold text-rose-400 tabular-nums">
                   -{stats.maxDrawdownR.toFixed(2)} R (-{stats.maxDrawdownPct.toFixed(2)}%)
@@ -926,8 +968,8 @@ export function InstitutionalMetricsPanel({
       </div>
 
       {/* Period PnL Distribution Bar Chart (Monthly / Daily in R) */}
-      <section className="rounded-lg border border-[#1E2634] bg-[#121721] p-5">
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+      <section className="rounded-lg border border-[#1E2634] bg-[#121721] p-5 shadow-sm">
+        <div className="mb-4 flex min-h-[38px] flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2.5">
             <BarChart3 className="h-4 w-4 text-sky-400" />
             <div>
@@ -938,7 +980,9 @@ export function InstitutionalMetricsPanel({
                     title={
                       lang === 'en'
                         ? 'Comparison starts dynamically per asset from the first recorded Journal Reale trade date.'
-                        : 'Confronto allineato dinamicamente per singolo asset dalla prima data reale registrata in Journal Reale.'
+                        : lang === 'es'
+                          ? 'Comparativa alineada dinámicamente por activo desde la primera fecha registrada en Journal Reale.'
+                          : 'Confronto allineato dinamicamente per singolo asset dalla prima data reale registrata in Journal Reale.'
                     }
                     className="rounded border border-emerald-500/35 bg-emerald-500/10 px-2 py-0.5 font-mono text-[10px] font-medium text-emerald-300 tabular-nums whitespace-nowrap"
                   >
@@ -954,7 +998,7 @@ export function InstitutionalMetricsPanel({
             </div>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex min-h-[30px] flex-wrap items-center gap-3">
             {hoveredPeriod ? (
               <div className="rounded border border-[#263042] bg-[#0B0E14] px-2.5 py-1 font-mono text-xs tabular-nums">
                 <span className="text-slate-300">{hoveredPeriod.displayLabel}: </span>
@@ -1005,7 +1049,7 @@ export function InstitutionalMetricsPanel({
               </div>
             ) : isComparison && effectiveSelectedPeriod ? (
               <div className="rounded border border-sky-500/35 bg-sky-500/10 px-2.5 py-1 font-mono text-[11px] text-sky-300 tabular-nums">
-                {lang === 'en' ? 'Selected:' : 'Selezionato:'}{' '}
+                {lang === 'en' ? 'Selected:' : lang === 'es' ? 'Seleccionado:' : 'Selezionato:'}{' '}
                 <span className="font-semibold text-sky-200">
                   {formatPeriodLabels(effectiveSelectedPeriod, pnlMode, lang).full}
                 </span>
@@ -1288,4 +1332,4 @@ export function InstitutionalMetricsPanel({
       </section>
     </div>
   );
-}
+});

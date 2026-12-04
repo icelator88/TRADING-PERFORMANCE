@@ -1,3 +1,4 @@
+import { useEffect } from 'react';
 import type { TranslationSet } from '../i18n/translations';
 
 interface ConfirmModalProps {
@@ -21,6 +22,17 @@ export function ConfirmModal({
   onCancel,
   onConfirm,
 }: ConfirmModalProps) {
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !isBusy) {
+        onCancel();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, isBusy, onCancel]);
+
   if (!isOpen) return null;
 
   return (
@@ -29,8 +41,14 @@ export function ConfirmModal({
       role="dialog"
       aria-modal="true"
       aria-labelledby="confirm-modal-title"
+      onClick={() => {
+        if (!isBusy) onCancel();
+      }}
     >
-      <div className="w-full max-w-md rounded-lg border border-[#263042] bg-[#121721] p-6 shadow-2xl">
+      <div
+        className="w-full max-w-md rounded-lg border border-[#263042] bg-[#121721] p-6 shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
         <h3 id="confirm-modal-title" className="text-base font-semibold text-slate-100">
           {title ?? t.confirm.deleteTitle}
         </h3>

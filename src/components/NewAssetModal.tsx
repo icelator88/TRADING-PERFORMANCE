@@ -40,6 +40,17 @@ export function NewAssetModal({
     }
   }, [isOpen, defaultCategory, initialAsset]);
 
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !saving) {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, saving, onClose]);
+
   if (!isOpen) return null;
 
   const handleSubmit = async (e: FormEvent) => {
@@ -98,8 +109,14 @@ export function NewAssetModal({
       role="dialog"
       aria-modal="true"
       aria-labelledby="new-asset-modal-title"
+      onClick={() => {
+        if (!saving) onClose();
+      }}
     >
-      <div className="w-full max-w-md rounded-lg border border-[#263042] bg-[#121721] shadow-2xl">
+      <div
+        className="w-full max-w-md rounded-lg border border-[#263042] bg-[#121721] shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
         <div className="flex items-center justify-between border-b border-[#1E2634] px-5 py-4">
           <div className="flex items-center gap-2.5">
             <div className="flex h-8 w-8 items-center justify-center rounded-md border border-sky-500/35 bg-sky-500/10 text-sky-400">

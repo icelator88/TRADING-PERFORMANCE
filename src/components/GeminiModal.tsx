@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { TranslationSet } from '../i18n/translations';
 
 interface GeminiModalProps {
@@ -22,6 +22,17 @@ export function GeminiModal({
 }: GeminiModalProps) {
   const [copied, setCopied] = useState(false);
 
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, onClose]);
+
   if (!isOpen) return null;
 
   const handleCopy = async () => {
@@ -40,8 +51,12 @@ export function GeminiModal({
       role="dialog"
       aria-modal="true"
       aria-labelledby="gemini-modal-title"
+      onClick={onClose}
     >
-      <div className="flex max-h-[88vh] w-full max-w-2xl flex-col rounded-lg border border-[#263042] bg-[#121721] shadow-2xl">
+      <div
+        className="flex max-h-[88vh] w-full max-w-2xl flex-col rounded-lg border border-[#263042] bg-[#121721] shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
         <div className="flex items-center justify-between border-b border-[#1E2634] px-6 py-4">
           <div>
             <h3 id="gemini-modal-title" className="text-base font-semibold text-slate-100">

@@ -195,7 +195,7 @@
         },
         "outcome": {
           "type": "string",
-          "enum": ["TP", "STOP LOSS", "BE", "UNFILLED"]
+          "enum": ["TP", "STOP LOSS", "BE", "PARZIALE", "UNFILLED"]
         },
         "netR": {
           "type": "number"

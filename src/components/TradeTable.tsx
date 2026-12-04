@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, ExternalLink } from 'lucide-react';
 import type { TranslationSet } from '../i18n/translations';
 import type { TradeCategory, TradeRecord } from '../types/trading';
@@ -10,6 +10,7 @@ import {
   roundTo,
   sortTradesChronologically,
 } from '../utils/calculations';
+import { InfoTooltip } from './InfoTooltip';
 
 interface TradeTableProps {
   trades: TradeRecord[];
@@ -43,7 +44,7 @@ function getSafeTradeLinkHref(raw?: string): string | null {
   return null;
 }
 
-export function TradeTable({
+export const TradeTable = memo(function TradeTable({
   trades,
   category,
   t,
@@ -108,8 +109,10 @@ export function TradeTable({
     const tableEl = tableScrollRef.current;
     if (!tableEl) return;
     const maxScroll = Math.max(0, tableEl.scrollWidth - tableEl.clientWidth);
-    setCanScrollLeft(tableEl.scrollLeft > 2);
-    setCanScrollRight(maxScroll > 2 && tableEl.scrollLeft < maxScroll - 2);
+    const nextLeft = tableEl.scrollLeft > 2;
+    const nextRight = maxScroll > 2 && tableEl.scrollLeft < maxScroll - 2;
+    setCanScrollLeft((prev) => (prev === nextLeft ? prev : nextLeft));
+    setCanScrollRight((prev) => (prev === nextRight ? prev : nextRight));
   }, []);
 
   const syncDimensions = useCallback(() => {
@@ -119,10 +122,13 @@ export function TradeTable({
 
     const maxScroll = Math.max(0, tableEl.scrollWidth - tableEl.clientWidth);
     const topClientW = topEl ? topEl.clientWidth : tableEl.clientWidth;
-    setTopSpacerWidth(topClientW + maxScroll);
+    const nextWidth = topClientW + maxScroll;
+    setTopSpacerWidth((prev) => (prev === nextWidth ? prev : nextWidth));
 
-    setCanScrollLeft(tableEl.scrollLeft > 2);
-    setCanScrollRight(maxScroll > 2 && tableEl.scrollLeft < maxScroll - 2);
+    const nextLeft = tableEl.scrollLeft > 2;
+    const nextRight = maxScroll > 2 && tableEl.scrollLeft < maxScroll - 2;
+    setCanScrollLeft((prev) => (prev === nextLeft ? prev : nextLeft));
+    setCanScrollRight((prev) => (prev === nextRight ? prev : nextRight));
 
     if (topEl && Math.abs(topEl.scrollLeft - tableEl.scrollLeft) > 1) {
       syncSourceRef.current = 'table';
@@ -247,7 +253,7 @@ export function TradeTable({
   return (
     <div
       ref={tableContainerRef}
-      className="overflow-hidden rounded-lg border border-[#1E2634] bg-[#121721]"
+      className="overflow-hidden rounded-lg border border-[#1E2634] bg-[#121721] shadow-sm"
     >
       {/* Synchronized Top Horizontal Scrollbar + Compact Left/Right Buttons */}
       <div className="flex items-center gap-2 border-b border-[#1E2634] bg-[#0B0E14]/90 px-2.5 py-1.5">
@@ -300,13 +306,29 @@ export function TradeTable({
               <th className="px-3.5 py-3 text-right whitespace-nowrap">{t.table.risk}</th>
               <th className="px-3.5 py-3 whitespace-nowrap">{t.table.outcome}</th>
               <th className="px-3.5 py-3 text-right whitespace-nowrap">{t.table.netR}</th>
-              <th className="px-3.5 py-3 text-right whitespace-nowrap">{t.table.rrMax}</th>
+              <th className="px-3.5 py-3 text-right whitespace-nowrap">
+                <span className="inline-flex items-center justify-end gap-1">
+                  <span>{t.table.rrMax}</span>
+                  <InfoTooltip
+                    align="right"
+                    text="Massimo Risk-Reward favorevole raggiunto dal trade (usato dal simulatore Target R Fissi)."
+                  />
+                </span>
+              </th>
               <th className="px-3.5 py-3 text-right whitespace-nowrap">{t.table.netPct}</th>
               {category === 'missed' ? (
                 <th className="px-3.5 py-3 whitespace-nowrap">{t.table.missedReason}</th>
               ) : null}
               {showProgressiveR ? (
-                <th className="px-3.5 py-3 text-right whitespace-nowrap">R PROGRESSIVI</th>
+                <th className="px-3.5 py-3 text-right whitespace-nowrap">
+                  <span className="inline-flex items-center justify-end gap-1">
+                    <span>R PROGRESSIVI</span>
+                    <InfoTooltip
+                      align="right"
+                      text="Somma cumulativa cronologica dinamica di # R (dal trade più vecchio al più recente) per il singolo asset selezionato."
+                    />
+                  </span>
+                </th>
               ) : null}
               {extraKeys.map((k) => (
                 <th key={k} className="px-3.5 py-3 whitespace-nowrap">
@@ -325,11 +347,13 @@ export function TradeTable({
               const outcomeColor =
                 trade.outcome === 'TP'
                   ? 'text-emerald-400'
-                  : trade.outcome === 'STOP LOSS'
-                    ? 'text-rose-400'
-                    : trade.outcome === 'UNFILLED'
-                      ? 'text-slate-400'
-                      : 'text-amber-400';
+                  : trade.outcome === 'PARZIALE'
+                    ? 'text-cyan-300'
+                    : trade.outcome === 'STOP LOSS'
+                      ? 'text-rose-400'
+                      : trade.outcome === 'UNFILLED'
+                        ? 'text-slate-400'
+                        : 'text-amber-400';
               const rColor =
                 trade.netR > 0
                   ? 'text-emerald-400'
@@ -375,7 +399,13 @@ export function TradeTable({
                     {trade.riskPct.toFixed(2)}%
                   </td>
                   <td className={`px-3.5 py-2 font-semibold ${outcomeColor} whitespace-nowrap`}>
-                    {trade.outcome}
+                    {trade.outcome === 'PARZIALE' ? (
+                      <span className="inline-flex items-center rounded border border-cyan-500/40 bg-cyan-500/15 px-2 py-0.5 text-[11px] font-semibold tracking-wide text-cyan-300">
+                        PARZIALE
+                      </span>
+                    ) : (
+                      trade.outcome
+                    )}
                   </td>
                   <td
                     className={`px-3.5 py-2 text-right font-mono font-semibold ${rColor} tabular-nums whitespace-nowrap`}
@@ -477,4 +507,4 @@ export function TradeTable({
       </div>
     </div>
   );
-}
+});

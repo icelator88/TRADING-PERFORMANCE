@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDownRight,
   ArrowUpRight,
@@ -29,6 +29,7 @@ import {
   GoogleSheetsSyncModal,
 } from './components/GoogleSheetsSyncModal';
 import { ImportModal } from './components/ImportModal';
+import { InfoTooltip } from './components/InfoTooltip';
 import {
   formatPeriodLabels,
   InstitutionalMetricsPanel,
@@ -241,6 +242,9 @@ export function App() {
 
   const handleTabChange = (nextTab: ActiveTab) => {
     setFocusedMistakeFilter(null);
+    if (nextTab !== 'backtest' && outcomeFilter === 'PARZIALE') {
+      setOutcomeFilter('ALL');
+    }
     setActiveTab(nextTab);
     syncSettingsPatch({ activeTab: nextTab });
   };
@@ -1119,14 +1123,20 @@ export function App() {
 
     for (const tr of backtestTrades) {
       if (tr.category !== 'backtest') continue;
-      if (selectedSetup !== 'ALL' && tr.setup !== selectedSetup) continue;
+      if (
+        selectedSetup !== 'ALL' &&
+        (tr.setup || tr.strategy || '').trim().toLowerCase() !==
+          selectedSetup.trim().toLowerCase()
+      ) {
+        continue;
+      }
       if (!/^\d{4}-\d{2}-\d{2}$/.test(tr.date)) continue;
       if (tr.date < windowStart || tr.date > latestDate) continue;
 
       const assetKey = tr.asset.trim().toUpperCase();
       if (!assetKey) continue;
       const delta = Number.isFinite(tr.netR) ? tr.netR : 0;
-      netRByAsset.set(assetKey, roundTo((netRByAsset.get(assetKey) ?? 0) + delta, 2));
+      netRByAsset.set(assetKey, (netRByAsset.get(assetKey) ?? 0) + delta);
     }
 
     const selectedAssets = backtestOnlyAssets
@@ -1168,25 +1178,33 @@ export function App() {
     activePortfolioAssetSet,
   ]);
 
-  const applySearchAndSubFilters = (
-    list: TradeRecord[],
-    mode: 'backtest' | 'live' | 'missed',
-  ) => {
-    const q = searchQuery.trim().toLowerCase();
-    return list.filter((tr) => {
-      if (mode !== 'missed' && outcomeFilter !== 'ALL' && tr.outcome !== outcomeFilter) {
-        return false;
-      }
-      if (mode === 'missed' && reasonFilter !== 'ALL' && tr.missedReason !== reasonFilter) {
-        return false;
-      }
-      if (q) {
-        const hay = `${tr.asset} ${tr.setup} ${tr.notes ?? ''} ${tr.missedReason ?? ''} ${tr.bias}`.toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
-      return true;
-    });
-  };
+  const applySearchAndSubFilters = useCallback(
+    (list: TradeRecord[], mode: 'backtest' | 'live' | 'missed') => {
+      const q = searchQuery.trim().toLowerCase();
+      return list.filter((tr) => {
+        if (
+          mode !== 'missed' &&
+          outcomeFilter !== 'ALL' &&
+          tr.outcome !== outcomeFilter
+        ) {
+          return false;
+        }
+        if (
+          mode === 'missed' &&
+          reasonFilter !== 'ALL' &&
+          tr.missedReason !== reasonFilter
+        ) {
+          return false;
+        }
+        if (q) {
+          const hay = `${tr.asset} ${tr.setup} ${tr.notes ?? ''} ${tr.missedReason ?? ''} ${tr.bias}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+    },
+    [searchQuery, outcomeFilter, reasonFilter],
+  );
 
   // Permanent Firebase Cloud persistence handlers
   const handleSaveTrade = async (
@@ -2101,6 +2119,84 @@ export function App() {
     2,
   );
 
+  const backtestTableTrades = useMemo(() => {
+    const base = applySearchAndSubFilters(dashboardPortfolioBacktest, 'backtest');
+    if (focusedMistakeFilter?.category !== 'backtest') return base;
+    const byDateInPortfolio = base.filter(
+      (tr) => tr.date === focusedMistakeFilter.date,
+    );
+    if (byDateInPortfolio.length > 0) return byDateInPortfolio;
+    return backtestTrades.filter(
+      (tr) => tr.category === 'backtest' && tr.date === focusedMistakeFilter.date,
+    );
+  }, [
+    applySearchAndSubFilters,
+    dashboardPortfolioBacktest,
+    focusedMistakeFilter,
+    backtestTrades,
+  ]);
+
+  const liveTableTrades = useMemo(() => {
+    const base = applySearchAndSubFilters(dashboardPortfolioLive, 'live');
+    if (focusedMistakeFilter?.category !== 'live') return base;
+    const byDateInPortfolio = base.filter(
+      (tr) => tr.date === focusedMistakeFilter.date,
+    );
+    if (byDateInPortfolio.length > 0) return byDateInPortfolio;
+    return liveTrades.filter(
+      (tr) => tr.category === 'live' && tr.date === focusedMistakeFilter.date,
+    );
+  }, [
+    applySearchAndSubFilters,
+    dashboardPortfolioLive,
+    focusedMistakeFilter,
+    liveTrades,
+  ]);
+
+  const missedTableTrades = useMemo(() => {
+    const base = applySearchAndSubFilters(filteredMissed, 'missed');
+    if (focusedMistakeFilter?.category !== 'missed') return base;
+    const byDateInFiltered = base.filter(
+      (tr) => tr.date === focusedMistakeFilter.date,
+    );
+    if (byDateInFiltered.length > 0) return byDateInFiltered;
+    return missedTrades.filter(
+      (tr) => tr.category === 'missed' && tr.date === focusedMistakeFilter.date,
+    );
+  }, [
+    applySearchAndSubFilters,
+    filteredMissed,
+    focusedMistakeFilter,
+    missedTrades,
+  ]);
+
+  const handleAddFirstBacktest = useCallback(() => {
+    setEditingTrade(null);
+    setTradeModalCategory('backtest');
+    setTradeModalOpen(true);
+  }, []);
+
+  const handleAddFirstLive = useCallback(() => {
+    setEditingTrade(null);
+    setTradeModalCategory('live');
+    setTradeModalOpen(true);
+  }, []);
+
+  const handleAddFirstMissed = useCallback(() => {
+    setEditingTrade(null);
+    setTradeModalCategory('missed');
+    setTradeModalOpen(true);
+  }, []);
+
+  const handleEditTrade = useCallback((tr: TradeRecord) => {
+    setEditingTrade(tr);
+    setTradeModalOpen(true);
+  }, []);
+
+  const handleDeleteTrade = useCallback((tr: TradeRecord) => {
+    setDeleteTarget(tr);
+  }, []);
+
   if (!authReady) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-[#0B0E14] text-slate-300">
@@ -2890,9 +2986,11 @@ export function App() {
                                 className={
                                   tr.outcome === 'TP'
                                     ? 'text-emerald-400'
-                                    : tr.outcome === 'STOP LOSS'
-                                      ? 'text-rose-400'
-                                      : 'text-slate-300'
+                                    : tr.outcome === 'PARZIALE'
+                                      ? 'text-cyan-300'
+                                      : tr.outcome === 'STOP LOSS'
+                                        ? 'text-rose-400'
+                                        : 'text-slate-300'
                                 }
                               >
                                 {tr.outcome}
@@ -3042,7 +3140,7 @@ export function App() {
               </div>
 
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-                <div className="rounded-lg border border-[#1E2634] bg-[#121721] p-5">
+                <div className="rounded-lg border border-[#1E2634] bg-[#121721] p-5 shadow-sm">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-xs font-medium text-slate-400">
                       {t.dashboard.backtestNetR}
@@ -3072,13 +3170,22 @@ export function App() {
                       </span>
                     </span>
                   </div>
-                  <div className="mt-1 font-mono text-[11px] text-slate-500 tabular-nums">
-                    {dashboardBacktestStats.wins} TP · {dashboardBacktestStats.losses} SL ·{' '}
+                  <div className="mt-1 font-mono text-[11px] text-slate-400 tabular-nums">
+                    {dashboardBacktestStats.wins} TP
+                    {dashboardBacktestStats.partials > 0 ? (
+                      <>
+                        {' · '}
+                        <span className="text-cyan-300">
+                          {dashboardBacktestStats.partials} PARZ
+                        </span>
+                      </>
+                    ) : null}{' '}
+                    · {dashboardBacktestStats.losses} SL ·{' '}
                     {dashboardBacktestStats.breakevens} BE · {dashboardBacktestStats.unfilled} UF
                   </div>
                 </div>
 
-                <div className="rounded-lg border border-[#1E2634] bg-[#121721] p-5">
+                <div className="rounded-lg border border-[#1E2634] bg-[#121721] p-5 shadow-sm">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-xs font-medium text-slate-400">
                       {t.dashboard.liveNetR}
@@ -3112,15 +3219,34 @@ export function App() {
                       </span>
                     </span>
                   </div>
-                  <div className="mt-1 font-mono text-[11px] text-slate-500 tabular-nums">
-                    {dashboardLiveStats.wins} TP · {dashboardLiveStats.losses} SL ·{' '}
+                  <div className="mt-1 font-mono text-[11px] text-slate-400 tabular-nums">
+                    {dashboardLiveStats.wins} TP
+                    {dashboardLiveStats.partials > 0 ? (
+                      <>
+                        {' · '}
+                        <span className="text-cyan-300">
+                          {dashboardLiveStats.partials} PARZ
+                        </span>
+                      </>
+                    ) : null}{' '}
+                    · {dashboardLiveStats.losses} SL ·{' '}
                     {dashboardLiveStats.breakevens} BE · {dashboardLiveStats.unfilled} UF
                   </div>
                 </div>
 
-                <div className="rounded-lg border border-[#1E2634] bg-[#121721] p-5">
-                  <div className="text-xs font-medium text-slate-400">
-                    {t.dashboard.executionGap}
+                <div className="rounded-lg border border-[#1E2634] bg-[#121721] p-5 shadow-sm">
+                  <div className="flex items-center gap-1.5 text-xs font-medium text-slate-400">
+                    <span>{t.dashboard.executionGap}</span>
+                    <InfoTooltip
+                      align="center"
+                      text={
+                        lang === 'en'
+                          ? 'Real Net R (excluding PAUSA LAVORO) minus Backtest Net R for the selected period, paired with Real vs Backtest Avg R:R variance.'
+                          : lang === 'es'
+                            ? 'R Neto Real (sin PAUSA LAVORO) menos R Neto Backtest del período seleccionado, junto con la diferencia de RR medio.'
+                            : 'R Netto Reale (esclusa PAUSA LAVORO) meno R Netto Backtest nel periodo selezionato, con scostamento sul RR medio.'
+                      }
+                    />
                   </div>
                   <div
                     className={`mt-2 font-mono text-2xl font-bold tabular-nums ${
@@ -3141,7 +3267,7 @@ export function App() {
                       dashboardBacktestStats.totalTrades > 0;
                     if (!hasBothTrades || liveRR === null || btRR === null) {
                       return (
-                        <div className="mt-1 font-mono text-[11px] text-slate-500 tabular-nums">
+                        <div className="mt-1 font-mono text-[11px] text-slate-400 tabular-nums">
                           {lang === 'en'
                             ? 'R:R Variance:'
                             : lang === 'es'
@@ -3170,7 +3296,7 @@ export function App() {
                           {rrSign}
                           {rrDelta.toFixed(2)}
                         </span>{' '}
-                        <span className="text-slate-500">
+                        <span className="text-slate-400">
                           ({liveRR.toFixed(2)} vs {btRR.toFixed(2)})
                         </span>
                       </div>
@@ -3184,23 +3310,41 @@ export function App() {
                   const btWinPct = dashboardBacktestStats.winRatePct;
                   const btLossPct =
                     btExecuted > 0
-                      ? roundTo((dashboardBacktestStats.losses / btExecuted) * 100, 1)
+                      ? roundTo(
+                          ((dashboardBacktestStats.losses +
+                            dashboardBacktestStats.losingPartials) /
+                            btExecuted) *
+                            100,
+                          1,
+                        )
                       : 0;
                   const btAvgWinR = dashboardBacktestStats.avgWinR;
                   const btAvgLossR = dashboardBacktestStats.avgLossR;
                   const btPfText = dashboardBacktestStats.profitFactorInfinite
-                    ? '∞'
+                    ? 'Max'
                     : dashboardBacktestStats.profitFactor.toFixed(2);
 
                   return (
-                    <div className="rounded-lg border border-sky-500/45 bg-gradient-to-b from-sky-500/[0.08] to-[#121721] p-5">
+                    <div className="rounded-lg border border-sky-500/45 bg-gradient-to-b from-sky-500/[0.08] to-[#121721] p-5 shadow-sm">
                       <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
-                        <span className="text-xs font-semibold text-sky-300">
-                          {lang === 'en'
-                            ? 'Math Expectancy · Backtest Only'
-                            : lang === 'es'
-                              ? 'Esperanza Matemática · Solo Backtest'
-                              : 'Expectancy Matematica · Solo Backtest'}
+                        <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-sky-300">
+                          <span>
+                            {lang === 'en'
+                              ? 'Math Expectancy · Backtest Only'
+                              : lang === 'es'
+                                ? 'Esperanza Matemática · Solo Backtest'
+                                : 'Expectancy Matematica · Solo Backtest'}
+                          </span>
+                          <InfoTooltip
+                            align="right"
+                            text={
+                              lang === 'en'
+                                ? 'Expectancy = (Win% × Avg Win) − (Loss% × Avg Loss) = Net R ÷ Executed Trades (excl. UNFILLED). Positive PARZIALE counts as win, negative as loss.'
+                                : lang === 'es'
+                                  ? 'Esperanza = (Win% × Avg Win) − (Loss% × Avg Loss) = R Neto ÷ Trades Ejecutados (sin UNFILLED).'
+                                  : 'Expectancy = (Win% × Avg Win) − (Loss% × Avg Loss) = R Netto ÷ Trade Eseguiti (escl. UNFILLED). I PARZIALE seguono il segno di # R.'
+                            }
+                          />
                         </span>
                         <span className="rounded border border-emerald-500/30 bg-emerald-500/10 px-1.5 py-0.5 font-mono text-[10px] font-medium text-emerald-300 whitespace-nowrap">
                           {lang === 'en'
@@ -3260,15 +3404,27 @@ export function App() {
               </div>
 
               {/* Separate Work Hours Tracking: Missed R during PAUSA LAVORO alongside Full Backtest Benchmark */}
-              <div className="rounded-lg border border-amber-500/35 bg-[#121721] px-5 py-4">
+              <div className="rounded-lg border border-amber-500/35 bg-[#121721] px-5 py-4 shadow-sm">
                 <div className="flex flex-wrap items-center justify-between gap-4">
                   <div>
-                    <div className="text-xs font-semibold text-amber-300">
-                      {lang === 'en'
-                        ? 'Missed R During Work Hours (PAUSA LAVORO)'
-                        : lang === 'es'
-                          ? 'R Perdidos en Horario Laboral (PAUSA LAVORO)'
-                          : 'R Mancati in Orario Lavorativo (PAUSA LAVORO)'}
+                    <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-amber-300">
+                      <span>
+                        {lang === 'en'
+                          ? 'Missed R During Work Hours (PAUSA LAVORO)'
+                          : lang === 'es'
+                            ? 'R Perdidos en Horario Laboral (PAUSA LAVORO)'
+                            : 'R Mancati in Orario Lavorativo (PAUSA LAVORO)'}
+                      </span>
+                      <InfoTooltip
+                        align="left"
+                        text={
+                          lang === 'en'
+                            ? 'Execution Delta (Excl. Work) = Real Live Net R − (Full Backtest Net R − PAUSA LAVORO Net R). Measures performance strictly on reachable non-work opportunities.'
+                            : lang === 'es'
+                              ? 'Delta Neto (Sin Trabajo) = R Neto Real − (R Neto Backtest − R PAUSA LAVORO).'
+                              : 'Scostamento Netto (Escl. Lavoro) = R Netto Reale − (R Netto Backtest − R PAUSA LAVORO). Isola la qualità di esecuzione fuori orario lavorativo.'
+                        }
+                      />
                     </div>
                     <p className="mt-0.5 text-[11px] text-slate-400">
                       {lang === 'en'
@@ -3301,9 +3457,17 @@ export function App() {
                       >
                         {formatR(dashboardWorkPauseStats.netR)}
                       </div>
-                      <div className="text-[10px] text-slate-500">
-                        {dashboardWorkPauseStats.totalTrades} trade ({dashboardWorkPauseStats.wins} TP ·{' '}
-                        {dashboardWorkPauseStats.losses} SL · {dashboardWorkPauseStats.breakevens} BE)
+                      <div className="text-[10px] text-slate-400">
+                        {dashboardWorkPauseStats.totalTrades} trade ({dashboardWorkPauseStats.wins} TP
+                        {dashboardWorkPauseStats.partials > 0 ? (
+                          <>
+                            {' · '}
+                            <span className="text-cyan-300">
+                              {dashboardWorkPauseStats.partials} PARZ
+                            </span>
+                          </>
+                        ) : null}{' '}
+                        · {dashboardWorkPauseStats.losses} SL · {dashboardWorkPauseStats.breakevens} BE)
                       </div>
                     </div>
 
@@ -3316,7 +3480,7 @@ export function App() {
                       <div className="text-sm font-semibold text-emerald-400">
                         {formatR(dashboardBacktestStats.netR)}
                       </div>
-                      <div className="text-[10px] text-slate-500">
+                      <div className="text-[10px] text-slate-400">
                         WR {dashboardBacktestStats.winRatePct.toFixed(1)}%
                       </div>
                     </div>
@@ -3328,7 +3492,7 @@ export function App() {
                       <div className="text-sm font-semibold text-sky-400">
                         {formatR(dashboardLiveStats.netR)}
                       </div>
-                      <div className="text-[10px] text-slate-500">
+                      <div className="text-[10px] text-slate-400">
                         WR {dashboardLiveStats.winRatePct.toFixed(1)}%
                       </div>
                     </div>
@@ -3357,7 +3521,7 @@ export function App() {
                           </div>
                         );
                       })()}
-                      <div className="text-[10px] text-slate-500">
+                      <div className="text-[10px] text-slate-400">
                         {lang === 'en' ? 'vs reachable BT' : 'vs BT raggiungibile'}
                       </div>
                     </div>
@@ -3424,7 +3588,7 @@ export function App() {
             />
 
             {/* Comparison Matrix Table */}
-            <section className="overflow-hidden rounded-lg border border-[#1E2634] bg-[#121721]">
+            <section className="overflow-hidden rounded-lg border border-[#1E2634] bg-[#121721] shadow-sm">
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#1E2634] px-5 py-3.5">
                 <h3 className="text-sm font-semibold text-slate-100">
                   {t.dashboard.comparisonTableTitle}
@@ -3448,7 +3612,7 @@ export function App() {
                       <th className="px-5 py-3 text-right">
                         <div>{t.nav.live}</div>
                         {dashboardWorkPauseComparison.excludedLiveCount > 0 ? (
-                          <div className="font-mono text-[10px] font-normal text-slate-500">
+                          <div className="font-mono text-[10px] font-normal text-slate-400">
                             {lang === 'en' ? 'excl. PAUSA LAVORO' : 'escl. PAUSA LAVORO'}
                           </div>
                         ) : null}
@@ -3457,7 +3621,7 @@ export function App() {
                         <div>
                           {lang === 'en' ? 'Work Hours (Missed)' : 'Pausa Lavoro (R Mancati)'}
                         </div>
-                        <div className="font-mono text-[10px] font-normal text-slate-500">
+                        <div className="font-mono text-[10px] font-normal text-slate-400">
                           PAUSA LAVORO
                         </div>
                       </th>
@@ -3471,21 +3635,48 @@ export function App() {
                       <td className="px-5 py-3 text-right text-slate-100">
                         <div>{dashboardBacktestStats.totalTrades}</div>
                         <div className="mt-0.5 text-[10px] text-slate-400">
-                          {dashboardBacktestStats.wins} TP · {dashboardBacktestStats.losses} SL ·{' '}
+                          {dashboardBacktestStats.wins} TP
+                          {dashboardBacktestStats.partials > 0 ? (
+                            <>
+                              {' · '}
+                              <span className="text-cyan-300">
+                                {dashboardBacktestStats.partials} PARZ
+                              </span>
+                            </>
+                          ) : null}{' '}
+                          · {dashboardBacktestStats.losses} SL ·{' '}
                           {dashboardBacktestStats.breakevens} BE · {dashboardBacktestStats.unfilled} UF
                         </div>
                       </td>
                       <td className="px-5 py-3 text-right text-slate-100">
                         <div>{dashboardLiveStats.totalTrades}</div>
                         <div className="mt-0.5 text-[10px] text-slate-400">
-                          {dashboardLiveStats.wins} TP · {dashboardLiveStats.losses} SL ·{' '}
+                          {dashboardLiveStats.wins} TP
+                          {dashboardLiveStats.partials > 0 ? (
+                            <>
+                              {' · '}
+                              <span className="text-cyan-300">
+                                {dashboardLiveStats.partials} PARZ
+                              </span>
+                            </>
+                          ) : null}{' '}
+                          · {dashboardLiveStats.losses} SL ·{' '}
                           {dashboardLiveStats.breakevens} BE · {dashboardLiveStats.unfilled} UF
                         </div>
                       </td>
                       <td className="px-5 py-3 text-right text-amber-200">
                         <div>{dashboardWorkPauseStats.totalTrades}</div>
                         <div className="mt-0.5 text-[10px] text-slate-400">
-                          {dashboardWorkPauseStats.wins} TP · {dashboardWorkPauseStats.losses} SL ·{' '}
+                          {dashboardWorkPauseStats.wins} TP
+                          {dashboardWorkPauseStats.partials > 0 ? (
+                            <>
+                              {' · '}
+                              <span className="text-cyan-300">
+                                {dashboardWorkPauseStats.partials} PARZ
+                              </span>
+                            </>
+                          ) : null}{' '}
+                          · {dashboardWorkPauseStats.losses} SL ·{' '}
                           {dashboardWorkPauseStats.breakevens} BE · {dashboardWorkPauseStats.unfilled} UF
                         </div>
                       </td>
@@ -3640,15 +3831,32 @@ export function App() {
                       <td className="px-5 py-3 text-right text-slate-100">
                         {dashboardBacktestStats.calmarRatio !== null
                           ? dashboardBacktestStats.calmarRatio.toFixed(2)
-                          : 'N/A'}{' '}
+                          : dashboardBacktestStats.cagrPct !== null &&
+                              dashboardBacktestStats.cagrPct > 0 &&
+                              dashboardBacktestStats.maxDrawdownPct === 0
+                            ? 'Max'
+                            : 'N/A'}{' '}
                         /{' '}
                         {dashboardBacktestStats.recoveryFactor !== null
                           ? dashboardBacktestStats.recoveryFactor.toFixed(2)
-                          : 'Max'}
+                          : dashboardBacktestStats.netR > 0
+                            ? 'Max'
+                            : '0.00'}
                       </td>
                       <td className="px-5 py-3 text-right text-slate-100">
-                        {dashboardLiveStats.calmarRatio !== null ? dashboardLiveStats.calmarRatio.toFixed(2) : 'N/A'} /{' '}
-                        {dashboardLiveStats.recoveryFactor !== null ? dashboardLiveStats.recoveryFactor.toFixed(2) : 'Max'}
+                        {dashboardLiveStats.calmarRatio !== null
+                          ? dashboardLiveStats.calmarRatio.toFixed(2)
+                          : dashboardLiveStats.cagrPct !== null &&
+                              dashboardLiveStats.cagrPct > 0 &&
+                              dashboardLiveStats.maxDrawdownPct === 0
+                            ? 'Max'
+                            : 'N/A'}{' '}
+                        /{' '}
+                        {dashboardLiveStats.recoveryFactor !== null
+                          ? dashboardLiveStats.recoveryFactor.toFixed(2)
+                          : dashboardLiveStats.netR > 0
+                            ? 'Max'
+                            : '0.00'}
                       </td>
                       <td className="px-5 py-3 text-right text-slate-300">
                         {dashboardWorkPauseStats.totalTrades === 0
@@ -3656,11 +3864,17 @@ export function App() {
                           : `${
                               dashboardWorkPauseStats.calmarRatio !== null
                                 ? dashboardWorkPauseStats.calmarRatio.toFixed(2)
-                                : 'N/A'
+                                : dashboardWorkPauseStats.cagrPct !== null &&
+                                    dashboardWorkPauseStats.cagrPct > 0 &&
+                                    dashboardWorkPauseStats.maxDrawdownPct === 0
+                                  ? 'Max'
+                                  : 'N/A'
                             } / ${
                               dashboardWorkPauseStats.recoveryFactor !== null
                                 ? dashboardWorkPauseStats.recoveryFactor.toFixed(2)
-                                : 'Max'
+                                : dashboardWorkPauseStats.netR > 0
+                                  ? 'Max'
+                                  : '0.00'
                             }`}
                       </td>
                     </tr>
@@ -3743,7 +3957,7 @@ export function App() {
             </div>
 
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-              <div className="rounded-lg border border-[#1E2634] bg-[#121721] p-5">
+              <div className="rounded-lg border border-[#1E2634] bg-[#121721] p-5 shadow-sm">
                 <div className="text-xs font-medium text-slate-400">
                   {t.journal.totalTrades}
                 </div>
@@ -3752,6 +3966,8 @@ export function App() {
                 </div>
                 <div className="mt-1.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 font-mono text-xs text-slate-400 tabular-nums">
                   <span>{backtestStats.wins} TP</span>
+                  <span>·</span>
+                  <span className="text-cyan-300">{backtestStats.partials} PARZ</span>
                   <span>·</span>
                   <span>{backtestStats.losses} SL</span>
                   <span>·</span>
@@ -3762,7 +3978,7 @@ export function App() {
                   </span>
                 </div>
               </div>
-              <div className="rounded-lg border border-[#1E2634] bg-[#121721] p-5">
+              <div className="rounded-lg border border-[#1E2634] bg-[#121721] p-5 shadow-sm">
                 <div className="text-xs font-medium text-slate-400">
                   {t.journal.winRate}
                 </div>
@@ -3770,10 +3986,13 @@ export function App() {
                   {backtestStats.winRatePct.toFixed(1)}%
                 </div>
                 <div className="mt-1.5 font-mono text-xs text-slate-400 tabular-nums">
-                  PF: {backtestStats.profitFactor.toFixed(2)}
+                  PF:{' '}
+                  {backtestStats.profitFactorInfinite
+                    ? 'Max'
+                    : backtestStats.profitFactor.toFixed(2)}
                 </div>
               </div>
-              <div className="rounded-lg border border-[#1E2634] bg-[#121721] p-5">
+              <div className="rounded-lg border border-[#1E2634] bg-[#121721] p-5 shadow-sm">
                 <div className="text-xs font-medium text-slate-400">
                   {t.journal.netRR}
                 </div>
@@ -3788,14 +4007,26 @@ export function App() {
                   {formatPct(backtestStats.netReturnPct)}
                 </div>
               </div>
-              <div className="rounded-lg border border-emerald-500/45 bg-gradient-to-b from-emerald-500/[0.08] to-[#121721] p-5">
+              <div className="rounded-lg border border-emerald-500/45 bg-gradient-to-b from-emerald-500/[0.08] to-[#121721] p-5 shadow-sm">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-semibold text-emerald-300">
-                    {lang === 'en'
-                      ? 'Avg R (excl. UF)'
-                      : lang === 'es'
-                        ? 'Avg R (sin UF)'
-                        : 'Avg R (escl. UF)'}
+                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-300">
+                    <span>
+                      {lang === 'en'
+                        ? 'Avg R (excl. UF)'
+                        : lang === 'es'
+                          ? 'Avg R (sin UF)'
+                          : 'Avg R (escl. UF)'}
+                    </span>
+                    <InfoTooltip
+                      align="right"
+                      text={
+                        lang === 'en'
+                          ? 'Net R ÷ Executed Trades (excluding UNFILLED). "Incl. UF" below divides Net R by all trades.'
+                          : lang === 'es'
+                            ? 'R Neto ÷ Trades Ejecutados (excluyendo UNFILLED). "Incl. UF" divide entre todos los trades.'
+                            : 'R Netto ÷ Trade Eseguiti (esclusi UNFILLED). Il valore "Incl. UF" divide invece per il totale dei trade.'
+                      }
+                    />
                   </span>
                   <span className="font-mono text-[10px] text-slate-400 tabular-nums">
                     {backtestStats.executedTradesCount}{' '}
@@ -3884,6 +4115,7 @@ export function App() {
                 >
                   <option value="ALL">{t.journal.outcomeFilterAll}</option>
                   <option value="TP">TP</option>
+                  <option value="PARZIALE">PARZIALE</option>
                   <option value="STOP LOSS">STOP LOSS</option>
                   <option value="BE">BE</option>
                   <option value="UNFILLED">UNFILLED</option>
@@ -3928,18 +4160,7 @@ export function App() {
             ) : null}
 
             <TradeTable
-              trades={(() => {
-                const base = applySearchAndSubFilters(dashboardPortfolioBacktest, 'backtest');
-                if (focusedMistakeFilter?.category !== 'backtest') return base;
-                const byDateInPortfolio = base.filter(
-                  (tr) => tr.date === focusedMistakeFilter.date,
-                );
-                if (byDateInPortfolio.length > 0) return byDateInPortfolio;
-                return backtestTrades.filter(
-                  (tr) =>
-                    tr.category === 'backtest' && tr.date === focusedMistakeFilter.date,
-                );
-              })()}
+              trades={backtestTableTrades}
               category="backtest"
               t={t}
               emptyMessage={t.journal.emptyBacktest}
@@ -3954,16 +4175,9 @@ export function App() {
                   ? focusedMistakeFilter.date
                   : null
               }
-              onAddFirst={() => {
-                setEditingTrade(null);
-                setTradeModalCategory('backtest');
-                setTradeModalOpen(true);
-              }}
-              onEdit={(tr) => {
-                setEditingTrade(tr);
-                setTradeModalOpen(true);
-              }}
-              onDelete={(tr) => setDeleteTarget(tr)}
+              onAddFirst={handleAddFirstBacktest}
+              onEdit={handleEditTrade}
+              onDelete={handleDeleteTrade}
             />
           </div>
         ) : null}
@@ -3981,7 +4195,7 @@ export function App() {
             </div>
 
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-              <div className="rounded-lg border border-[#1E2634] bg-[#121721] p-5">
+              <div className="rounded-lg border border-[#1E2634] bg-[#121721] p-5 shadow-sm">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs font-medium text-slate-400">
                     {t.journal.totalTrades}
@@ -3999,6 +4213,12 @@ export function App() {
                 </div>
                 <div className="mt-1.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 font-mono text-xs text-slate-400 tabular-nums">
                   <span>{liveStats.wins} TP</span>
+                  {liveStats.partials > 0 ? (
+                    <>
+                      <span>·</span>
+                      <span className="text-cyan-300">{liveStats.partials} PARZ</span>
+                    </>
+                  ) : null}
                   <span>·</span>
                   <span>{liveStats.losses} SL</span>
                   <span>·</span>
@@ -4009,7 +4229,7 @@ export function App() {
                   </span>
                 </div>
               </div>
-              <div className="rounded-lg border border-[#1E2634] bg-[#121721] p-5">
+              <div className="rounded-lg border border-[#1E2634] bg-[#121721] p-5 shadow-sm">
                 <div className="text-xs font-medium text-slate-400">
                   {t.journal.winRate}
                 </div>
@@ -4017,10 +4237,13 @@ export function App() {
                   {liveStats.winRatePct.toFixed(1)}%
                 </div>
                 <div className="mt-1.5 font-mono text-xs text-slate-400 tabular-nums">
-                  PF: {liveStats.profitFactor.toFixed(2)}
+                  PF:{' '}
+                  {liveStats.profitFactorInfinite
+                    ? 'Max'
+                    : liveStats.profitFactor.toFixed(2)}
                 </div>
               </div>
-              <div className="rounded-lg border border-[#1E2634] bg-[#121721] p-5">
+              <div className="rounded-lg border border-[#1E2634] bg-[#121721] p-5 shadow-sm">
                 <div className="text-xs font-medium text-slate-400">
                   {t.journal.netRR}
                 </div>
@@ -4035,9 +4258,19 @@ export function App() {
                   {formatPct(liveStats.netReturnPct)}
                 </div>
               </div>
-              <div className="rounded-lg border border-[#1E2634] bg-[#121721] p-5">
-                <div className="text-xs font-medium text-slate-400">
-                  {t.journal.avgExpectancy}
+              <div className="rounded-lg border border-[#1E2634] bg-[#121721] p-5 shadow-sm">
+                <div className="flex items-center gap-1.5 text-xs font-medium text-slate-400">
+                  <span>{t.journal.avgExpectancy}</span>
+                  <InfoTooltip
+                    align="right"
+                    text={
+                      lang === 'en'
+                        ? 'Net R ÷ Total Real Journal Trades (excluding PAUSA LAVORO).'
+                        : lang === 'es'
+                          ? 'R Neto ÷ Total de Trades Reales (excluyendo PAUSA LAVORO).'
+                          : 'R Netto ÷ Totale Trade Journal Reale (esclusa PAUSA LAVORO).'
+                    }
+                  />
                 </div>
                 <div className="mt-2 font-mono text-2xl font-bold text-slate-100 tabular-nums">
                   {formatR(liveStats.expectancyR)}
@@ -4133,18 +4366,7 @@ export function App() {
             ) : null}
 
             <TradeTable
-              trades={(() => {
-                const base = applySearchAndSubFilters(dashboardPortfolioLive, 'live');
-                if (focusedMistakeFilter?.category !== 'live') return base;
-                const byDateInPortfolio = base.filter(
-                  (tr) => tr.date === focusedMistakeFilter.date,
-                );
-                if (byDateInPortfolio.length > 0) return byDateInPortfolio;
-                return liveTrades.filter(
-                  (tr) =>
-                    tr.category === 'live' && tr.date === focusedMistakeFilter.date,
-                );
-              })()}
+              trades={liveTableTrades}
               category="live"
               t={t}
               emptyMessage={t.journal.emptyLive}
@@ -4159,16 +4381,9 @@ export function App() {
                   ? focusedMistakeFilter.date
                   : null
               }
-              onAddFirst={() => {
-                setEditingTrade(null);
-                setTradeModalCategory('live');
-                setTradeModalOpen(true);
-              }}
-              onEdit={(tr) => {
-                setEditingTrade(tr);
-                setTradeModalOpen(true);
-              }}
-              onDelete={(tr) => setDeleteTarget(tr)}
+              onAddFirst={handleAddFirstLive}
+              onEdit={handleEditTrade}
+              onDelete={handleDeleteTrade}
             />
           </div>
         ) : null}
@@ -4186,7 +4401,7 @@ export function App() {
             </div>
 
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <div className="rounded-lg border border-[#1E2634] bg-[#121721] p-5">
+              <div className="rounded-lg border border-[#1E2634] bg-[#121721] p-5 shadow-sm">
                 <div className="text-xs font-medium text-slate-400">
                   {t.journal.missedTotal}
                 </div>
@@ -4206,7 +4421,7 @@ export function App() {
                 </div>
               </div>
 
-              <div className="rounded-lg border border-[#1E2634] bg-[#121721] p-5">
+              <div className="rounded-lg border border-[#1E2634] bg-[#121721] p-5 shadow-sm">
                 <div className="text-xs font-medium text-slate-400">
                   {t.journal.theoreticalLostRR}
                 </div>
@@ -4228,7 +4443,7 @@ export function App() {
             </div>
 
             {/* Breakdown by Reason */}
-            <div className="rounded-lg border border-[#1E2634] bg-[#121721] p-5">
+            <div className="rounded-lg border border-[#1E2634] bg-[#121721] p-5 shadow-sm">
               <h3 className="text-sm font-semibold text-slate-100">
                 {t.journal.reasonBreakdownTitle}
               </h3>
@@ -4346,19 +4561,7 @@ export function App() {
             ) : null}
 
             <TradeTable
-              trades={(() => {
-                const base = applySearchAndSubFilters(filteredMissed, 'missed');
-                if (focusedMistakeFilter?.category !== 'missed') return base;
-                const byDateInFiltered = base.filter(
-                  (tr) => tr.date === focusedMistakeFilter.date,
-                );
-                if (byDateInFiltered.length > 0) return byDateInFiltered;
-                return missedTrades.filter(
-                  (tr) =>
-                    tr.category === 'missed' &&
-                    tr.date === focusedMistakeFilter.date,
-                );
-              })()}
+              trades={missedTableTrades}
               category="missed"
               t={t}
               emptyMessage={t.journal.emptyMissed}
@@ -4373,16 +4576,9 @@ export function App() {
                   ? focusedMistakeFilter.date
                   : null
               }
-              onAddFirst={() => {
-                setEditingTrade(null);
-                setTradeModalCategory('missed');
-                setTradeModalOpen(true);
-              }}
-              onEdit={(tr) => {
-                setEditingTrade(tr);
-                setTradeModalOpen(true);
-              }}
-              onDelete={(tr) => setDeleteTarget(tr)}
+              onAddFirst={handleAddFirstMissed}
+              onEdit={handleEditTrade}
+              onDelete={handleDeleteTrade}
             />
           </div>
         ) : null}

@@ -30,7 +30,7 @@ export function buildGeminiReviewPrompt(
     '',
     'STATISTICHE CONTO REALE:',
     `- Trade Totali Tracciati: ${liveStats.totalTrades}`,
-    `- Win Rate (su eseguiti): ${liveStats.winRatePct.toFixed(1)}% (${liveStats.wins} Win / ${liveStats.losses} Loss / ${liveStats.breakevens} BE / ${liveStats.unfilled} UF)`,
+    `- Win Rate (su eseguiti): ${liveStats.winRatePct.toFixed(1)}% (${liveStats.wins} Win${liveStats.partials > 0 ? ` / ${liveStats.partials} Parziali` : ''} / ${liveStats.losses} Loss / ${liveStats.breakevens} BE / ${liveStats.unfilled} UF)`,
     `- R:R Netto: ${formatR(liveStats.netR)}`,
     `- Aspettativa Media: ${formatR(liveStats.expectancyR)}`,
     '',

@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { memo, useMemo, useState } from 'react';
 import type { PerformanceStats, TradeRecord } from '../types/trading';
 import {
   calculateMaxDrawdownPeriod,
@@ -20,7 +20,7 @@ interface DrawdownTooltip {
   index: number;
 }
 
-export function DrawdownChart({
+export const DrawdownChart = memo(function DrawdownChart({
   subtitle,
   emptyMessage,
   stats,
@@ -40,38 +40,51 @@ export function DrawdownChart({
   const plotW = width - padLeft - padRight;
   const plotH = height - padTop - padBottom;
 
-  const minDD = Math.min(0, ...points.map((p) => p.drawdownR));
-  const yMax = 0;
-  const yMin = minDD < 0 ? minDD * 1.15 : -1;
-  const ySpan = yMax - yMin || 1;
+  const { zeroY, yTicks, coords, polylinePoints, areaPath } = useMemo(() => {
+    const minDD = Math.min(0, ...points.map((p) => p.drawdownR));
+    const yMax = 0;
+    const yMin = minDD < 0 ? minDD * 1.15 : -1;
+    const ySpan = yMax - yMin || 1;
 
-  const totalLen = Math.max(points.length, 2);
-  const xFor = (idx: number) =>
-    padLeft + (totalLen <= 1 ? plotW / 2 : (idx / (totalLen - 1)) * plotW);
-  const yFor = (v: number) => padTop + ((yMax - v) / ySpan) * plotH;
-  const zeroY = yFor(0);
+    const totalLen = Math.max(points.length, 2);
+    const xFor = (idx: number) =>
+      padLeft + (totalLen <= 1 ? plotW / 2 : (idx / (totalLen - 1)) * plotW);
+    const yFor = (v: number) => padTop + ((yMax - v) / ySpan) * plotH;
+    const zY = yFor(0);
 
-  const yTicks = [0, 1, 2, 3].map((i) => yMax - (i / 3) * ySpan);
+    const ticks = [0, 1, 2, 3].map((i) => {
+      const val = yMax - (i / 3) * ySpan;
+      return { val, y: yFor(val) };
+    });
 
-  const coords = points.map((p, idx) => ({
-    ...p,
-    x: xFor(idx),
-    y: yFor(p.drawdownR),
-  }));
+    const computedCoords = points.map((p, idx) => ({
+      ...p,
+      x: xFor(idx),
+      y: yFor(p.drawdownR),
+    }));
 
-  const polylinePoints = coords
-    .map((c) => `${c.x.toFixed(1)},${c.y.toFixed(1)}`)
-    .join(' ');
+    const linePts = computedCoords
+      .map((c) => `${c.x.toFixed(1)},${c.y.toFixed(1)}`)
+      .join(' ');
 
-  const areaPath =
-    coords.length >= 2
-      ? `M ${coords[0].x.toFixed(1)},${zeroY.toFixed(1)} ` +
-        coords.map((c) => `L ${c.x.toFixed(1)},${c.y.toFixed(1)}`).join(' ') +
-        ` L ${coords[coords.length - 1].x.toFixed(1)},${zeroY.toFixed(1)} Z`
-      : '';
+    const area =
+      computedCoords.length >= 2
+        ? `M ${computedCoords[0].x.toFixed(1)},${zY.toFixed(1)} ` +
+          computedCoords.map((c) => `L ${c.x.toFixed(1)},${c.y.toFixed(1)}`).join(' ') +
+          ` L ${computedCoords[computedCoords.length - 1].x.toFixed(1)},${zY.toFixed(1)} Z`
+        : '';
+
+    return {
+      zeroY: zY,
+      yTicks: ticks,
+      coords: computedCoords,
+      polylinePoints: linePts,
+      areaPath: area,
+    };
+  }, [points, padLeft, padTop, plotW, plotH]);
 
   return (
-    <div className="rounded-lg border border-[#1E2634] bg-[#121721] p-5">
+    <div className="rounded-lg border border-[#1E2634] bg-[#121721] p-5 shadow-sm">
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
         <div>
           <h3 className="text-base font-semibold text-slate-100">
@@ -115,31 +128,28 @@ export function DrawdownChart({
             role="img"
             aria-label="Curva del Drawdown (R)"
           >
-            {yTicks.map((val, idx) => {
-              const y = yFor(val);
-              return (
-                <g key={idx}>
-                  <line
-                    x1={padLeft}
-                    y1={y}
-                    x2={width - padRight}
-                    y2={y}
-                    stroke="#1E2634"
-                    strokeWidth={1}
-                  />
-                  <text
-                    x={padLeft - 10}
-                    y={y + 4}
-                    textAnchor="end"
-                    fill="#94A3B8"
-                    fontSize={11}
-                    fontFamily="JetBrains Mono, monospace"
-                  >
-                    {val.toFixed(1)} R
-                  </text>
-                </g>
-              );
-            })}
+            {yTicks.map(({ val, y }, idx) => (
+              <g key={idx}>
+                <line
+                  x1={padLeft}
+                  y1={y}
+                  x2={width - padRight}
+                  y2={y}
+                  stroke="#1E2634"
+                  strokeWidth={1}
+                />
+                <text
+                  x={padLeft - 10}
+                  y={y + 4}
+                  textAnchor="end"
+                  fill="#94A3B8"
+                  fontSize={11}
+                  fontFamily="JetBrains Mono, monospace"
+                >
+                  {val.toFixed(1)} R
+                </text>
+              </g>
+            ))}
 
             <line
               x1={padLeft}
@@ -238,4 +248,4 @@ export function DrawdownChart({
       )}
     </div>
   );
-}
+});

@@ -1,4 +1,4 @@
-import { type DragEvent, useState } from 'react';
+import { type DragEvent, useEffect, useMemo, useState } from 'react';
 import { Upload } from 'lucide-react';
 import type { TranslationSet } from '../i18n/translations';
 import {
@@ -65,12 +65,60 @@ export function ImportModal({
   const [loading, setLoading] = useState(false);
   const [importingToCloud, setImportingToCloud] = useState(false);
 
-  if (!isOpen) return null;
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !importingToCloud) {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, importingToCloud, onClose]);
 
   const activeSheet =
     selectedSheetIdx === -1
       ? sheets[0]
       : sheets[selectedSheetIdx] ?? sheets[0] ?? null;
+
+  const totalDetectedRows =
+    selectedSheetIdx === -1
+      ? sheets.reduce((sum, s) => sum + s.rows.length, 0)
+      : activeSheet?.rows.length ?? 0;
+
+  const allCandidateTrades = useMemo(() => {
+    if (!isOpen || sheets.length === 0) return [] as TradeRecord[];
+    const sheetsToProcess =
+      selectedSheetIdx === -1 ? sheets : activeSheet ? [activeSheet] : [];
+    const result: TradeRecord[] = [];
+    let tableOffset = 0;
+    sheetsToProcess.forEach((sheet) => {
+      const sheetMapping =
+        sheet === activeSheet ? mapping : autoDetectColumnMapping(sheet.headers);
+      const sheetTrades = buildTradesFromSheet(
+        sheet,
+        sheetMapping,
+        targetCategory,
+        setupOverride,
+        importAsset,
+        { tableIndexOffset: tableOffset },
+      );
+      tableOffset += Math.max(1, sheet.blockCounts.length);
+      result.push(...sheetTrades);
+    });
+    return result;
+  }, [isOpen, sheets, selectedSheetIdx, activeSheet, mapping, targetCategory, setupOverride, importAsset]);
+
+  const {
+    addedTrades: dedupedNewTrades,
+    updatedTrades: matchedUpdatedTrades,
+    unchangedCount,
+  } = useMemo(
+    () => upsertImportedTrades(existingTrades, allCandidateTrades),
+    [existingTrades, allCandidateTrades],
+  );
+
+  if (!isOpen) return null;
 
   const handleFile = async (file: File) => {
     setLoading(true);
@@ -105,37 +153,6 @@ export function ImportModal({
     if (file) void handleFile(file);
   };
 
-  const totalDetectedRows =
-    selectedSheetIdx === -1
-      ? sheets.reduce((sum, s) => sum + s.rows.length, 0)
-      : activeSheet?.rows.length ?? 0;
-
-  const sheetsToProcess =
-    selectedSheetIdx === -1 ? sheets : activeSheet ? [activeSheet] : [];
-
-  const allCandidateTrades: TradeRecord[] = [];
-  let tableOffset = 0;
-  sheetsToProcess.forEach((sheet) => {
-    const sheetMapping =
-      sheet === activeSheet ? mapping : autoDetectColumnMapping(sheet.headers);
-    const sheetTrades = buildTradesFromSheet(
-      sheet,
-      sheetMapping,
-      targetCategory,
-      setupOverride,
-      importAsset,
-      { tableIndexOffset: tableOffset },
-    );
-    tableOffset += Math.max(1, sheet.blockCounts.length);
-    allCandidateTrades.push(...sheetTrades);
-  });
-
-  const {
-    addedTrades: dedupedNewTrades,
-    updatedTrades: matchedUpdatedTrades,
-    unchangedCount,
-  } = upsertImportedTrades(existingTrades, allCandidateTrades);
-
   const previewTrades = allCandidateTrades.slice(0, 8);
 
   const handleConfirmImport = async () => {
@@ -161,8 +178,14 @@ export function ImportModal({
       role="dialog"
       aria-modal="true"
       aria-labelledby="import-modal-title"
+      onClick={() => {
+        if (!importingToCloud) onClose();
+      }}
     >
-      <div className="flex max-h-[92vh] w-full max-w-4xl flex-col rounded-lg border border-[#263042] bg-[#121721] shadow-2xl">
+      <div
+        className="flex max-h-[92vh] w-full max-w-4xl flex-col rounded-lg border border-[#263042] bg-[#121721] shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
         <div className="flex items-center justify-between border-b border-[#1E2634] px-6 py-4">
           <div>
             <h2 id="import-modal-title" className="text-base font-semibold text-slate-100">

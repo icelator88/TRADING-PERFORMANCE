@@ -688,9 +688,11 @@ export function mergeImportedTradeWithExisting(
     isMissed: category === 'missed',
     bias: incoming.bias === 'SHORT' ? 'SHORT' : 'LONG',
     riskPct:
-      typeof incoming.riskPct === 'number' && Number.isFinite(incoming.riskPct) && incoming.riskPct >= 0
-        ? incoming.riskPct
-        : 1,
+      category === 'backtest'
+        ? 1
+        : typeof incoming.riskPct === 'number' && Number.isFinite(incoming.riskPct) && incoming.riskPct >= 0
+          ? incoming.riskPct
+          : 1,
     entryPrice: incoming.entryPrice ?? null,
     slPrice: incoming.slPrice ?? null,
     tpPrice: incoming.tpPrice ?? null,
@@ -999,7 +1001,7 @@ function resolveHeaderColumns(row: unknown[]): {
       detected.bias = idx;
       matchedNamedCount++;
       maxIdx = Math.max(maxIdx, idx);
-    } else if ((label === 'OVER NIGHT' || label === 'OVERNIGHT') && detected.overnight === undefined) {
+    } else if ((label === 'OVER NIGHT' || label === 'OVERNIGHT' || label === 'OVER-NIGHT' || label === 'OVERNIGHT?') && detected.overnight === undefined) {
       detected.overnight = idx;
       matchedNamedCount++;
       maxIdx = Math.max(maxIdx, idx);
@@ -1018,7 +1020,7 @@ function resolveHeaderColumns(row: unknown[]): {
       detected.netR = idx;
       matchedNamedCount++;
       maxIdx = Math.max(maxIdx, idx);
-    } else if ((label === 'RR MAX' || label === 'RRMAX' || label === 'MAX RR') && detected.rrMax === undefined) {
+    } else if ((label === 'RR MAX' || label === 'RRMAX' || label === 'MAX RR' || label === 'R:R MAX' || label === 'RR MAX.') && detected.rrMax === undefined) {
       detected.rrMax = idx;
       matchedNamedCount++;
       maxIdx = Math.max(maxIdx, idx);
@@ -1112,29 +1114,35 @@ function resolveHeaderColumns(row: unknown[]): {
 
   if (matchedNamedCount >= 3 && (detected.date !== undefined || detected.outcome !== undefined)) {
     const baseCol = detected.date ?? 0;
+    const claimedCols = new Set<number>();
+    Object.values(detected).forEach((colIdx) => {
+      if (typeof colIdx === 'number' && colIdx >= 0) {
+        claimedCols.add(colIdx);
+      }
+    });
+    const fallbackIfUnclaimed = (offset: number): number => {
+      const candidate = baseCol + offset;
+      return claimedCols.has(candidate) ? -1 : candidate;
+    };
+
     const defaultRProgCol = baseCol + 10;
     const slotTakenByAnotherCol =
-      detected.link === defaultRProgCol ||
-      (detected.link !== undefined && detected.link <= defaultRProgCol) ||
-      detected.asset === defaultRProgCol ||
-      detected.setup === defaultRProgCol ||
-      detected.riskPct === defaultRProgCol ||
-      detected.netReturnPct === defaultRProgCol ||
-      detected.rrMax === defaultRProgCol;
+      claimedCols.has(defaultRProgCol) ||
+      (detected.link !== undefined && detected.link <= defaultRProgCol);
 
     return {
       isHeader: true,
       cols: {
         date: detected.date ?? baseCol,
-        day: detected.day ?? baseCol + 1,
-        session: detected.session ?? baseCol + 2,
-        time: detected.time ?? baseCol + 3,
-        bias: detected.bias ?? baseCol + 4,
-        overnight: detected.overnight ?? baseCol + 5,
-        notes: detected.notes ?? baseCol + 6,
-        outcome: detected.outcome ?? baseCol + 7,
-        netR: detected.netR ?? baseCol + 8,
-        rrMax: detected.rrMax ?? baseCol + 9,
+        day: detected.day ?? fallbackIfUnclaimed(1),
+        session: detected.session ?? fallbackIfUnclaimed(2),
+        time: detected.time ?? fallbackIfUnclaimed(3),
+        bias: detected.bias ?? fallbackIfUnclaimed(4),
+        overnight: detected.overnight ?? fallbackIfUnclaimed(5),
+        notes: detected.notes ?? fallbackIfUnclaimed(6),
+        outcome: detected.outcome ?? fallbackIfUnclaimed(7),
+        netR: detected.netR ?? fallbackIfUnclaimed(8),
+        rrMax: detected.rrMax ?? fallbackIfUnclaimed(9),
         rProg: detected.rProg !== undefined ? detected.rProg : slotTakenByAnotherCol ? -1 : defaultRProgCol,
         link: detected.link ?? Math.max(maxIdx + 1, baseCol + 11),
         asset: detected.asset,
@@ -1290,7 +1298,7 @@ function rowsMatrixToParsedSheet(
       continue;
     }
 
-    const c0Raw = row[activeCols.date];
+    const c0Raw = activeCols.date >= 0 ? row[activeCols.date] : '';
     const c0Str = String(c0Raw ?? '').trim();
     const c0Upper = c0Str.toUpperCase();
     if (c0Upper.includes('DATA') || c0Upper.includes('COLONNA')) {
@@ -1310,7 +1318,8 @@ function rowsMatrixToParsedSheet(
     }
 
     // Strict row validation: skip empty rows where DATA or ESITO is empty
-    const esitoTrimmed = String(row[activeCols.outcome] ?? '').trim();
+    const esitoTrimmed =
+      activeCols.outcome >= 0 ? String(row[activeCols.outcome] ?? '').trim() : '';
     if (!c0Str || !esitoTrimmed) {
       continue;
     }
@@ -1321,8 +1330,9 @@ function rowsMatrixToParsedSheet(
     const dateIso = normalizeImportDate(c0Raw);
     if (!dateIso) continue;
 
-    const rVal = parseNumericRCell(row[activeCols.netR]);
-    const rrMaxVal = parseNumericRCell(row[activeCols.rrMax]);
+    const rVal = activeCols.netR >= 0 ? parseNumericRCell(row[activeCols.netR]) : null;
+    const rrMaxVal =
+      activeCols.rrMax >= 0 ? parseNumericRCell(row[activeCols.rrMax]) : null;
 
     const stackedStrategy =
       STACKED_BLOCK_SETUPS[effectiveBlockIndex] ??
@@ -1360,25 +1370,49 @@ function rowsMatrixToParsedSheet(
     }
 
     const embeddedTime = extractEmbeddedTime(c0Raw);
-    const parsedTime = formatExcelTimeCell(row[activeCols.time]) || embeddedTime;
+    const parsedTime =
+      (activeCols.time >= 0 ? formatExcelTimeCell(row[activeCols.time]) : '') ||
+      embeddedTime;
 
-    // Extract URL from mapped LINK column, cell hyperlink target / HYPERLINK formula, or fallback columns
+    // Extract URL from mapped LINK column, cell hyperlink target / HYPERLINK formula, or fallback non-data columns
     let resolvedLink = '';
-    const linkColText = normalizeImportedChartUrl(String(row[activeCols.link] ?? ''));
-    const linkColHref = normalizeImportedChartUrl(
-      hyperlinksByRowCol?.get(`${r}:${activeCols.link}`) ?? '',
-    );
+    const linkColText =
+      activeCols.link >= 0 ? normalizeImportedChartUrl(String(row[activeCols.link] ?? '')) : '';
+    const linkColHref =
+      activeCols.link >= 0
+        ? normalizeImportedChartUrl(hyperlinksByRowCol?.get(`${r}:${activeCols.link}`) ?? '')
+        : '';
     if (linkColHref) {
       resolvedLink = linkColHref;
     } else if (linkColText) {
       resolvedLink = linkColText;
     } else {
+      const nonLinkCols = new Set<number>(
+        [
+          activeCols.date,
+          activeCols.day,
+          activeCols.session,
+          activeCols.time,
+          activeCols.bias,
+          activeCols.overnight,
+          activeCols.notes,
+          activeCols.outcome,
+          activeCols.netR,
+          activeCols.rrMax,
+          activeCols.rProg,
+          activeCols.asset,
+          activeCols.setup,
+          activeCols.riskPct,
+          activeCols.netReturnPct,
+        ].filter((n): n is number => typeof n === 'number' && n >= 0),
+      );
       const scanStart = Math.max(
         activeCols.rProg >= 0 ? activeCols.rProg + 1 : 0,
-        activeCols.rrMax + 1,
-        activeCols.link,
+        activeCols.rrMax >= 0 ? activeCols.rrMax + 1 : 0,
+        activeCols.link >= 0 ? activeCols.link : 0,
       );
       for (let c = scanStart; c < row.length; c++) {
+        if (nonLinkCols.has(c)) continue;
         const href = normalizeImportedChartUrl(
           hyperlinksByRowCol?.get(`${r}:${c}`) ?? '',
         );
@@ -1394,6 +1428,7 @@ function rowsMatrixToParsedSheet(
       }
       if (!resolvedLink) {
         for (let c = row.length - 1; c >= 0; c--) {
+          if (nonLinkCols.has(c)) continue;
           const href = normalizeImportedChartUrl(
             hyperlinksByRowCol?.get(`${r}:${c}`) ?? '',
           );
@@ -1411,22 +1446,22 @@ function rowsMatrixToParsedSheet(
     }
 
     const riskColVal =
-      activeCols.riskPct !== undefined
+      activeCols.riskPct !== undefined && activeCols.riskPct >= 0
         ? parseNumericRCell(row[activeCols.riskPct])
         : null;
     const returnColVal =
-      activeCols.netReturnPct !== undefined
+      activeCols.netReturnPct !== undefined && activeCols.netReturnPct >= 0
         ? parseNumericRCell(row[activeCols.netReturnPct])
         : null;
 
     const rowObj: Record<string, string> = {
       DATA: dateIso,
-      GIORNO: String(row[activeCols.day] ?? '').trim(),
-      SESSIONE: String(row[activeCols.session] ?? '').trim(),
+      GIORNO: activeCols.day >= 0 ? String(row[activeCols.day] ?? '').trim() : '',
+      SESSIONE: activeCols.session >= 0 ? String(row[activeCols.session] ?? '').trim() : '',
       ORARIO: parsedTime,
-      BIAS: String(row[activeCols.bias] ?? '').trim().toUpperCase(),
-      OVERNIGHT: String(row[activeCols.overnight] ?? '').trim(),
-      NOTE: String(row[activeCols.notes] ?? '').trim(),
+      BIAS: activeCols.bias >= 0 ? String(row[activeCols.bias] ?? '').trim().toUpperCase() : '',
+      OVERNIGHT: activeCols.overnight >= 0 ? String(row[activeCols.overnight] ?? '').trim() : '',
+      NOTE: activeCols.notes >= 0 ? String(row[activeCols.notes] ?? '').trim() : '',
       ESITO: esitoTrimmed.toUpperCase(),
       R: String(rVal !== null ? rVal : 0),
       'RR MAX': rrMaxVal !== null ? String(rrMaxVal) : '',
@@ -1710,6 +1745,59 @@ export function buildImportedTradeId(ctx: BuildTradeIdContext): string {
   );
 }
 
+function normalizeBacktestEsito(
+  rawEsito: string | undefined | null,
+  netR?: number | null,
+): OutcomeType {
+  const s = String(rawEsito ?? '')
+    .replace(/\u00A0/g, ' ')
+    .trim()
+    .toUpperCase()
+    .replace(/\s+/g, ' ');
+
+  if (
+    s === 'TP' ||
+    s === 'WIN' ||
+    s === 'W' ||
+    s === 'PROFIT' ||
+    s === 'TAKE PROFIT' ||
+    s === 'TARGET'
+  ) {
+    return 'TP';
+  }
+  if (s === 'STOP LOSS' || s === 'SL' || s === 'LOSS' || s === 'L' || s === 'STOP') {
+    return 'STOP LOSS';
+  }
+  if (s === 'BE' || s === 'B.E.' || s === 'BREAKEVEN' || s === 'BREAK EVEN') {
+    return 'BE';
+  }
+  if (
+    s === 'PARZIALE' ||
+    s === 'PARZ' ||
+    s === 'PARZ.' ||
+    s === 'PARTIAL' ||
+    s === 'PARZIALI' ||
+    s === 'PZ'
+  ) {
+    return 'PARZIALE';
+  }
+  if (
+    s === 'UNFILLED' ||
+    s === 'UF' ||
+    s === 'U.F.' ||
+    s === 'UNFIL' ||
+    s === 'NON FILLATO' ||
+    s === 'NON FILLATA' ||
+    s === 'NO FILL' ||
+    s === 'MISSED' ||
+    s === 'CANCELLED'
+  ) {
+    return 'UNFILLED';
+  }
+
+  return normalizeOutcome(s, netR);
+}
+
 export function buildTradesFromSheet(
   sheet: ParsedSheetData,
   mapping: Record<string, MappingField>,
@@ -1751,11 +1839,17 @@ export function buildTradesFromSheet(
     const netRParsed = parseNumericRCell(fieldValues.netR ?? rawRow.R);
     const rrMaxParsed = parseNumericRCell(fieldValues.rrMax ?? rawRow['RR MAX']);
 
-    const outcome = normalizeOutcome(esitoStr, netRParsed);
+    const outcome =
+      targetCategory === 'backtest'
+        ? normalizeBacktestEsito(esitoStr, netRParsed)
+        : normalizeOutcome(esitoStr, netRParsed);
     const biasRaw = String(fieldValues.bias ?? rawRow.BIAS ?? '')
       .trim()
       .toUpperCase();
-    const bias = biasRaw === 'SHORT' || biasRaw === 'SELL' ? 'SHORT' : 'LONG';
+    const bias =
+      biasRaw === 'SHORT' || biasRaw === 'SELL' || biasRaw === 'S'
+        ? 'SHORT'
+        : 'LONG';
 
     const notesText = String(fieldValues.notes ?? rawRow.NOTE ?? '').trim();
     const finalCategory: TradeCategory = targetCategory;
@@ -1775,11 +1869,13 @@ export function buildTradesFromSheet(
     const riskParsed = parseNumericRCell(fieldValues.riskPct ?? rawRow['RISK %']);
     const returnParsed = parseNumericRCell(rawRow['RETURN %']);
     const riskPct =
-      riskParsed !== null && riskParsed >= 0
-        ? riskParsed
-        : returnParsed !== null && Math.abs(netR) > 0.0001
-          ? roundTo(Math.abs(returnParsed / netR), 2)
-          : 1;
+      finalCategory === 'backtest'
+        ? 1
+        : riskParsed !== null && riskParsed >= 0
+          ? riskParsed
+          : returnParsed !== null && Math.abs(netR) > 0.0001
+            ? roundTo(Math.abs(returnParsed / netR), 2)
+            : 1;
     const entryParsed = parseNumericRCell(fieldValues.entryPrice);
     const slParsed = parseNumericRCell(fieldValues.slPrice);
     const tpParsed = parseNumericRCell(fieldValues.tpPrice);

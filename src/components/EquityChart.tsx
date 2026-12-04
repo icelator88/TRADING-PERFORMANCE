@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { memo, useMemo, useState } from 'react';
 import type { PerformanceStats, TradeRecord } from '../types/trading';
 import { formatDisplayDate, formatR } from '../utils/calculations';
 
@@ -114,7 +114,7 @@ function computeSeriesTimestamps(
   });
 }
 
-export function EquityChart({
+export const EquityChart = memo(function EquityChart({
   title,
   subtitle,
   emptyMessage,
@@ -128,6 +128,7 @@ export function EquityChart({
   const pPoints = primarySeries.stats.equityPoints;
   const sPoints = secondarySeries?.stats.equityPoints ?? [];
   const hasData = pPoints.length > 1 || sPoints.length > 1;
+  const hasSecondary = Boolean(secondarySeries);
 
   const width = 960;
   const height = 270;
@@ -138,117 +139,133 @@ export function EquityChart({
   const plotW = width - padLeft - padRight;
   const plotH = height - padTop - padBottom;
 
-  const allValues = [
-    0,
-    ...pPoints.map((p) => p.cumulativeR),
-    ...sPoints.map((p) => p.cumulativeR),
-  ];
-  const minVal = Math.min(...allValues);
-  const maxVal = Math.max(...allValues);
-  const spanRaw = maxVal - minVal;
-  const padY = spanRaw === 0 ? 1 : spanRaw * 0.14;
-  const yMin = minVal - padY;
-  const yMax = maxVal + padY;
-  const ySpan = yMax - yMin || 1;
+  const geometry = useMemo(() => {
+    const allValues = [
+      0,
+      ...pPoints.map((p) => p.cumulativeR),
+      ...sPoints.map((p) => p.cumulativeR),
+    ];
+    const minVal = Math.min(...allValues);
+    const maxVal = Math.max(...allValues);
+    const spanRaw = maxVal - minVal;
+    const padY = spanRaw === 0 ? 1 : spanRaw * 0.14;
+    const yMin = minVal - padY;
+    const yMax = maxVal + padY;
+    const ySpan = yMax - yMin || 1;
 
-  const yFor = (v: number) => padTop + ((yMax - v) / ySpan) * plotH;
-  const zeroY = yFor(0);
-  const yTicks = [0, 1, 2, 3, 4].map((i) => yMin + (i / 4) * ySpan);
-
-  let pCoords: CoordPoint[] = [];
-  let sCoords: CoordPoint[] = [];
-  let pLinePoints = '';
-  let sLinePoints = '';
-  let dateTicks: { x: number; label: string; anchor: 'start' | 'middle' | 'end' }[] = [];
-
-  if (xAxisMode === 'date') {
-    const forcedStartMs = parseIsoDayMs(dateRangeStart);
-    const pHasTrades = pPoints.length > 1;
-    const sHasTrades = sPoints.length > 1;
-
-    const pTimestamps = pHasTrades ? computeSeriesTimestamps(pPoints, forcedStartMs) : [];
-    const sTimestamps = sHasTrades ? computeSeriesTimestamps(sPoints, forcedStartMs) : [];
-    const combinedTimestamps = [...pTimestamps, ...sTimestamps];
-
-    const minTsRaw =
-      combinedTimestamps.length > 0 ? Math.min(...combinedTimestamps) : Date.now();
-    const startMs =
-      forcedStartMs !== null ? Math.min(forcedStartMs, minTsRaw) : minTsRaw;
-    const maxTsRaw =
-      combinedTimestamps.length > 0 ? Math.max(...combinedTimestamps) : startMs + DAY_MS;
-    const endMs = maxTsRaw <= startMs ? startMs + DAY_MS : maxTsRaw;
-    const spanMs = endMs - startMs || DAY_MS;
-
-    const xForMs = (ms: number) => padLeft + ((ms - startMs) / spanMs) * plotW;
-
-    pCoords = pHasTrades
-      ? pPoints.map((p, idx) => ({
-          ...p,
-          x: xForMs(pTimestamps[idx]),
-          y: yFor(p.cumulativeR),
-        }))
-      : [];
-
-    sCoords = sHasTrades
-      ? sPoints.map((p, idx) => ({
-          ...p,
-          x: xForMs(sTimestamps[idx]),
-          y: yFor(p.cumulativeR),
-        }))
-      : [];
-
-    const buildExtendedLine = (coords: CoordPoint[]) => {
-      if (coords.length < 2) return '';
-      const last = coords[coords.length - 1];
-      const base = coords.map((c) => `${c.x.toFixed(1)},${c.y.toFixed(1)}`);
-      const endX = xForMs(endMs);
-      if (endX - last.x > 0.5) {
-        base.push(`${endX.toFixed(1)},${last.y.toFixed(1)}`);
-      }
-      return base.join(' ');
-    };
-
-    pLinePoints = buildExtendedLine(pCoords);
-    sLinePoints = buildExtendedLine(sCoords);
-
-    const tickFractions = [0, 0.25, 0.5, 0.75, 1];
-    dateTicks = tickFractions.map((frac, idx) => {
-      const ms = startMs + frac * spanMs;
-      return {
-        x: xForMs(ms),
-        label: formatAxisDateLabel(ms),
-        anchor: idx === 0 ? 'start' : idx === tickFractions.length - 1 ? 'end' : 'middle',
-      };
+    const yFor = (v: number) => padTop + ((yMax - v) / ySpan) * plotH;
+    const zeroY = yFor(0);
+    const yTicks = [0, 1, 2, 3, 4].map((i) => {
+      const val = yMin + (i / 4) * ySpan;
+      return { val, y: yFor(val) };
     });
-  } else {
-    const maxLen = Math.max(pPoints.length, sPoints.length, 2);
-    const xFor = (idx: number, totalLen: number) =>
-      padLeft + (totalLen <= 1 ? plotW / 2 : (idx / (totalLen - 1)) * plotW);
 
-    const buildCoords = (pts: PerformanceStats['equityPoints']) =>
-      pts.map((p, idx) => ({
-        ...p,
-        x: xFor(idx, Math.max(pts.length, maxLen)),
-        y: yFor(p.cumulativeR),
-      }));
+    let pCoords: CoordPoint[] = [];
+    let sCoords: CoordPoint[] = [];
+    let pLinePoints = '';
+    let sLinePoints = '';
+    let dateTicks: { x: number; label: string; anchor: 'start' | 'middle' | 'end' }[] = [];
 
-    pCoords = buildCoords(pPoints);
-    sCoords = buildCoords(sPoints);
-    pLinePoints = pCoords.map((c) => `${c.x.toFixed(1)},${c.y.toFixed(1)}`).join(' ');
-    sLinePoints = sCoords.map((c) => `${c.x.toFixed(1)},${c.y.toFixed(1)}`).join(' ');
-  }
+    if (xAxisMode === 'date') {
+      const forcedStartMs = parseIsoDayMs(dateRangeStart);
+      const pHasTrades = pPoints.length > 1;
+      const sHasTrades = sPoints.length > 1;
 
-  const buildAreaPath = (coords: CoordPoint[]) => {
-    if (coords.length < 2) return '';
-    return (
-      `M ${coords[0].x.toFixed(1)},${zeroY.toFixed(1)} ` +
-      coords.map((c) => `L ${c.x.toFixed(1)},${c.y.toFixed(1)}`).join(' ') +
-      ` L ${coords[coords.length - 1].x.toFixed(1)},${zeroY.toFixed(1)} Z`
-    );
-  };
+      const pTimestamps = pHasTrades ? computeSeriesTimestamps(pPoints, forcedStartMs) : [];
+      const sTimestamps = sHasTrades ? computeSeriesTimestamps(sPoints, forcedStartMs) : [];
+      const combinedTimestamps = [...pTimestamps, ...sTimestamps];
+
+      const minTsRaw =
+        combinedTimestamps.length > 0 ? Math.min(...combinedTimestamps) : 0;
+      const startMs =
+        forcedStartMs !== null ? Math.min(forcedStartMs, minTsRaw) : minTsRaw;
+      const maxTsRaw =
+        combinedTimestamps.length > 0 ? Math.max(...combinedTimestamps) : startMs + DAY_MS;
+      const endMs = maxTsRaw <= startMs ? startMs + DAY_MS : maxTsRaw;
+      const spanMs = endMs - startMs || DAY_MS;
+
+      const xForMs = (ms: number) => padLeft + ((ms - startMs) / spanMs) * plotW;
+
+      pCoords = pHasTrades
+        ? pPoints.map((p, idx) => ({
+            ...p,
+            x: xForMs(pTimestamps[idx]),
+            y: yFor(p.cumulativeR),
+          }))
+        : [];
+
+      sCoords = sHasTrades
+        ? sPoints.map((p, idx) => ({
+            ...p,
+            x: xForMs(sTimestamps[idx]),
+            y: yFor(p.cumulativeR),
+          }))
+        : [];
+
+      const buildExtendedLine = (coords: CoordPoint[]) => {
+        if (coords.length < 2) return '';
+        const last = coords[coords.length - 1];
+        const base = coords.map((c) => `${c.x.toFixed(1)},${c.y.toFixed(1)}`);
+        const endX = xForMs(endMs);
+        if (endX - last.x > 0.5) {
+          base.push(`${endX.toFixed(1)},${last.y.toFixed(1)}`);
+        }
+        return base.join(' ');
+      };
+
+      pLinePoints = buildExtendedLine(pCoords);
+      sLinePoints = buildExtendedLine(sCoords);
+
+      const tickFractions = [0, 0.25, 0.5, 0.75, 1];
+      dateTicks = tickFractions.map((frac, idx) => {
+        const ms = startMs + frac * spanMs;
+        return {
+          x: xForMs(ms),
+          label: formatAxisDateLabel(ms),
+          anchor: idx === 0 ? 'start' : idx === tickFractions.length - 1 ? 'end' : 'middle',
+        };
+      });
+    } else {
+      const maxLen = Math.max(pPoints.length, sPoints.length, 2);
+      const xFor = (idx: number, totalLen: number) =>
+        padLeft + (totalLen <= 1 ? plotW / 2 : (idx / (totalLen - 1)) * plotW);
+
+      const buildCoords = (pts: PerformanceStats['equityPoints']) =>
+        pts.map((p, idx) => ({
+          ...p,
+          x: xFor(idx, Math.max(pts.length, maxLen)),
+          y: yFor(p.cumulativeR),
+        }));
+
+      pCoords = buildCoords(pPoints);
+      sCoords = buildCoords(sPoints);
+      pLinePoints = pCoords.map((c) => `${c.x.toFixed(1)},${c.y.toFixed(1)}`).join(' ');
+      sLinePoints = sCoords.map((c) => `${c.x.toFixed(1)},${c.y.toFixed(1)}`).join(' ');
+    }
+
+    const pAreaPath =
+      !hasSecondary && pCoords.length >= 2
+        ? `M ${pCoords[0].x.toFixed(1)},${zeroY.toFixed(1)} ` +
+          pCoords.map((c) => `L ${c.x.toFixed(1)},${c.y.toFixed(1)}`).join(' ') +
+          ` L ${pCoords[pCoords.length - 1].x.toFixed(1)},${zeroY.toFixed(1)} Z`
+        : '';
+
+    return {
+      zeroY,
+      yTicks,
+      pCoords,
+      sCoords,
+      pLinePoints,
+      sLinePoints,
+      dateTicks,
+      pAreaPath,
+    };
+  }, [pPoints, sPoints, xAxisMode, dateRangeStart, hasSecondary, padLeft, padTop, plotW, plotH]);
+
+  const { zeroY, yTicks, pCoords, sCoords, pLinePoints, sLinePoints, dateTicks, pAreaPath } = geometry;
 
   return (
-    <div className="rounded-lg border border-[#1E2634] bg-[#121721] p-5">
+    <div className="rounded-lg border border-[#1E2634] bg-[#121721] p-5 shadow-sm">
       <div className="mb-4 flex flex-wrap items-baseline justify-between gap-3">
         <div>
           <h3 className="text-base font-semibold text-slate-100">{title}</h3>
@@ -302,32 +319,29 @@ export function EquityChart({
             role="img"
             aria-label={title}
           >
-            {yTicks.map((val, idx) => {
-              const y = yFor(val);
-              return (
-                <g key={idx}>
-                  <line
-                    x1={padLeft}
-                    y1={y}
-                    x2={width - padRight}
-                    y2={y}
-                    stroke="#1E2634"
-                    strokeWidth={1}
-                  />
-                  <text
-                    x={padLeft - 10}
-                    y={y + 4}
-                    textAnchor="end"
-                    fill="#94A3B8"
-                    fontSize={11}
-                    fontFamily="JetBrains Mono, monospace"
-                  >
-                    {val >= 0 ? '+' : ''}
-                    {val.toFixed(1)} R
-                  </text>
-                </g>
-              );
-            })}
+            {yTicks.map(({ val, y }, idx) => (
+              <g key={idx}>
+                <line
+                  x1={padLeft}
+                  y1={y}
+                  x2={width - padRight}
+                  y2={y}
+                  stroke="#1E2634"
+                  strokeWidth={1}
+                />
+                <text
+                  x={padLeft - 10}
+                  y={y + 4}
+                  textAnchor="end"
+                  fill="#94A3B8"
+                  fontSize={11}
+                  fontFamily="JetBrains Mono, monospace"
+                >
+                  {val >= 0 ? '+' : ''}
+                  {val.toFixed(1)} R
+                </text>
+              </g>
+            ))}
 
             {xAxisMode === 'date'
               ? dateTicks.map((tick, idx) => (
@@ -356,9 +370,9 @@ export function EquityChart({
 
             {pCoords.length > 1 ? (
               <>
-                {!secondarySeries ? (
+                {!secondarySeries && pAreaPath ? (
                   <path
-                    d={buildAreaPath(pCoords)}
+                    d={pAreaPath}
                     fill={
                       primarySeries.stats.netR >= 0
                         ? 'rgba(16, 185, 129, 0.14)'
@@ -506,4 +520,4 @@ export function EquityChart({
       )}
     </div>
   );
-}
+});
