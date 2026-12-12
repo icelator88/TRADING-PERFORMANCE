@@ -1,6 +1,10 @@
 import { memo, useMemo, useState } from 'react';
 import { BarChart3, ShieldCheck, Sliders, TrendingUp } from 'lucide-react';
-import type { Language, PerformanceStats } from '../types/trading';
+import type {
+  Language,
+  PerformanceStats,
+  PnlDistributionMode,
+} from '../types/trading';
 import { formatDisplayDate, formatPct, formatR } from '../utils/calculations';
 import { InfoTooltip } from './InfoTooltip';
 
@@ -13,10 +17,10 @@ interface InstitutionalMetricsPanelProps {
   comparisonLabel?: string;
   lang: Language;
   titlePrefix?: string;
-  pnlMode?: 'monthly' | 'daily';
-  onPnlModeChange?: (mode: 'monthly' | 'daily') => void;
+  pnlMode?: PnlDistributionMode;
+  onPnlModeChange?: (mode: PnlDistributionMode) => void;
   selectedPeriod?: string | null;
-  onSelectPeriod?: (period: string, mode: 'monthly' | 'daily') => void;
+  onSelectPeriod?: (period: string, mode: PnlDistributionMode) => void;
 }
 
 const LABELS = {
@@ -67,6 +71,7 @@ const LABELS = {
     pnlTitle: 'Distribuzione PnL (R)',
     pnlSub: 'Raggruppamento netto in R per periodo temporale.',
     monthly: 'Mensile',
+    weekly: 'Settimanale',
     daily: 'Giornaliero',
     emptyPnl: 'Nessun dato disponibile per generare la distribuzione PnL.',
     tradesLabel: 'trade',
@@ -118,6 +123,7 @@ const LABELS = {
     pnlTitle: 'PnL Distribution (R)',
     pnlSub: 'Net R aggregated by calendar period.',
     monthly: 'Monthly',
+    weekly: 'Weekly',
     daily: 'Daily',
     emptyPnl: 'No trades available to render the period PnL distribution.',
     tradesLabel: 'trades',
@@ -169,6 +175,7 @@ const LABELS = {
     pnlTitle: 'Distribución PnL (R)',
     pnlSub: 'R neto agregado por período.',
     monthly: 'Mensual',
+    weekly: 'Semanal',
     daily: 'Diario',
     emptyPnl: 'No hay datos disponibles para mostrar la distribución PnL.',
     tradesLabel: 'trades',
@@ -204,7 +211,7 @@ const WEEKDAYS_SHORT: Record<Language, string[]> = {
 
 export function formatPeriodLabels(
   period: string,
-  mode: 'monthly' | 'daily',
+  mode: PnlDistributionMode,
   lang: Language,
 ): { primary: string; secondary?: string; full: string } {
   const shortMonths = MONTHS_SHORT[lang] ?? MONTHS_SHORT.it;
@@ -220,6 +227,25 @@ export function formatPeriodLabels(
     return {
       primary: `${shortName} ${m[1]}`,
       full: `${fullName} ${m[1]}`,
+    };
+  }
+
+  if (mode === 'weekly') {
+    const d = /^(\d{4})-(\d{2})-(\d{2})$/.exec(period.trim());
+    if (!d) return { primary: period, full: period };
+    const startDt = new Date(Date.UTC(Number(d[1]), Number(d[2]) - 1, Number(d[3])));
+    if (Number.isNaN(startDt.getTime())) return { primary: period, full: period };
+    const endDt = new Date(startDt.getTime() + 4 * 86400000);
+    const sDay = String(startDt.getUTCDate()).padStart(2, '0');
+    const sMonth = String(startDt.getUTCMonth() + 1).padStart(2, '0');
+    const sYear = startDt.getUTCFullYear();
+    const eDay = String(endDt.getUTCDate()).padStart(2, '0');
+    const eMonth = String(endDt.getUTCMonth() + 1).padStart(2, '0');
+    const eYear = endDt.getUTCFullYear();
+    return {
+      primary: `${sDay}/${sMonth}`,
+      secondary: `– ${eDay}/${eMonth}`,
+      full: `${sDay}/${sMonth}/${sYear} – ${eDay}/${eMonth}/${eYear}`,
     };
   }
 
@@ -316,11 +342,11 @@ export const InstitutionalMetricsPanel = memo(function InstitutionalMetricsPanel
   selectedPeriod: controlledSelectedPeriod,
   onSelectPeriod,
 }: InstitutionalMetricsPanelProps) {
-  const [internalPnlMode, setInternalPnlMode] = useState<'monthly' | 'daily'>('monthly');
+  const [internalPnlMode, setInternalPnlMode] = useState<PnlDistributionMode>('monthly');
   const [internalSelectedPeriod, setInternalSelectedPeriod] = useState<string | null>(null);
   const pnlMode = controlledPnlMode ?? internalPnlMode;
 
-  const setPnlMode = (nextMode: 'monthly' | 'daily') => {
+  const setPnlMode = (nextMode: PnlDistributionMode) => {
     if (onPnlModeChange) {
       onPnlModeChange(nextMode);
     } else {
@@ -346,11 +372,15 @@ export const InstitutionalMetricsPanel = memo(function InstitutionalMetricsPanel
   const primaryBuckets =
     pnlMode === 'monthly'
       ? chartPrimaryStats.monthlyBuckets
-      : chartPrimaryStats.dailyBuckets;
+      : pnlMode === 'weekly'
+        ? chartPrimaryStats.weeklyBuckets
+        : chartPrimaryStats.dailyBuckets;
   const compBuckets = comparisonStats
     ? pnlMode === 'monthly'
       ? comparisonStats.monthlyBuckets
-      : comparisonStats.dailyBuckets
+      : pnlMode === 'weekly'
+        ? comparisonStats.weeklyBuckets
+        : comparisonStats.dailyBuckets
     : [];
 
   const mergedBuckets = useMemo(() => {
@@ -368,7 +398,7 @@ export const InstitutionalMetricsPanel = memo(function InstitutionalMetricsPanel
   }, [primaryBuckets, compBuckets]);
 
   const visibleMerged = useMemo(
-    () => (pnlMode === 'monthly' ? mergedBuckets : mergedBuckets.slice(-45)),
+    () => (pnlMode === 'daily' ? mergedBuckets.slice(-45) : mergedBuckets),
     [pnlMode, mergedBuckets],
   );
   const visiblePeriodKeys = useMemo(
@@ -1071,6 +1101,17 @@ export const InstitutionalMetricsPanel = memo(function InstitutionalMetricsPanel
                 }`}
               >
                 {l.monthly}
+              </button>
+              <button
+                type="button"
+                onClick={() => setPnlMode('weekly')}
+                className={`rounded px-2.5 py-1 transition-colors ${
+                  pnlMode === 'weekly'
+                    ? 'bg-sky-600 text-white'
+                    : 'text-slate-400 hover:text-slate-100'
+                }`}
+              >
+                {l.weekly}
               </button>
               <button
                 type="button"

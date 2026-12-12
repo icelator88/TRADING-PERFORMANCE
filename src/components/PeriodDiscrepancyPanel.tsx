@@ -4,6 +4,7 @@ import type {
   BiasType,
   Language,
   OutcomeType,
+  PnlDistributionMode,
   TradeCategory,
   TradeRecord,
 } from '../types/trading';
@@ -12,13 +13,14 @@ import {
   formatDisplayDate,
   formatR,
   generateTradeId,
+  getWeekMondayIso,
   roundTo,
 } from '../utils/calculations';
 import { InfoTooltip } from './InfoTooltip';
 
 interface PeriodDiscrepancyPanelProps {
   lang: Language;
-  pnlMode: 'monthly' | 'daily';
+  pnlMode: PnlDistributionMode;
   selectedPeriod: string | null;
   periodLabel: string | null;
   liveStartDateByAsset?: Map<string, string>;
@@ -333,14 +335,14 @@ export const PeriodDiscrepancyPanel = memo(function PeriodDiscrepancyPanel({
     }
   };
 
-  const matchesPeriod = (dateStr: string) => {
-    if (!selectedPeriod) return false;
-    return pnlMode === 'monthly'
-      ? dateStr.slice(0, 7) === selectedPeriod
-      : dateStr === selectedPeriod;
-  };
-
   const { allRows, discrepancyRows, counts, periodBtNetR, periodLiveNetR } = useMemo(() => {
+    const matchesPeriod = (dateStr: string) => {
+      if (!selectedPeriod) return false;
+      if (pnlMode === 'monthly') return dateStr.slice(0, 7) === selectedPeriod;
+      if (pnlMode === 'weekly') return getWeekMondayIso(dateStr) === selectedPeriod;
+      return dateStr === selectedPeriod;
+    };
+
     if (!selectedPeriod) {
       return {
         allRows: [] as PeriodComparisonRow[],

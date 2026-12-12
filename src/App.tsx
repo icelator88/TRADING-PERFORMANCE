@@ -49,6 +49,7 @@ import {
   type GoogleSheetSource,
   type Language,
   MISSED_REASONS,
+  type PnlDistributionMode,
   type TradeCategory,
   type TradeRecord,
 } from './types/trading';
@@ -140,7 +141,7 @@ export function App() {
   const [dashboardRangeMode, setDashboardRangeMode] = useState<
     'live_period' | 'all_backtest'
   >('live_period');
-  const [dashboardPnlMode, setDashboardPnlMode] = useState<'monthly' | 'daily'>('monthly');
+  const [dashboardPnlMode, setDashboardPnlMode] = useState<PnlDistributionMode>('monthly');
   const [selectedPnlPeriod, setSelectedPnlPeriod] = useState<string | null>(null);
   const [focusedMistakeFilter, setFocusedMistakeFilter] =
     useState<LastMistakeInfo | null>(null);
@@ -1064,16 +1065,20 @@ export function App() {
     const btBuckets =
       dashboardPnlMode === 'monthly'
         ? btSource.monthlyBuckets
-        : btSource.dailyBuckets;
+        : dashboardPnlMode === 'weekly'
+          ? btSource.weeklyBuckets
+          : btSource.dailyBuckets;
     const liveBuckets =
       dashboardPnlMode === 'monthly'
         ? dashboardLiveStats.monthlyBuckets
-        : dashboardLiveStats.dailyBuckets;
+        : dashboardPnlMode === 'weekly'
+          ? dashboardLiveStats.weeklyBuckets
+          : dashboardLiveStats.dailyBuckets;
     const allPeriods = Array.from(
       new Set([...btBuckets.map((b) => b.period), ...liveBuckets.map((b) => b.period)]),
     ).sort((a, b) => a.localeCompare(b));
     const visiblePeriods =
-      dashboardPnlMode === 'monthly' ? allPeriods : allPeriods.slice(-45);
+      dashboardPnlMode === 'daily' ? allPeriods.slice(-45) : allPeriods;
     if (selectedPnlPeriod && visiblePeriods.includes(selectedPnlPeriod)) {
       return selectedPnlPeriod;
     }
@@ -1084,6 +1089,7 @@ export function App() {
     liveAlignedBacktestStats,
     dashboardBacktestStats,
     dashboardLiveStats.monthlyBuckets,
+    dashboardLiveStats.weeklyBuckets,
     dashboardLiveStats.dailyBuckets,
     selectedPnlPeriod,
   ]);

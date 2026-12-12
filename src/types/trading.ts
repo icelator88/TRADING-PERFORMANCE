@@ -84,6 +84,8 @@ export interface AkinatorScanResult {
   qualifyingWeeks: WeeklyAssetSummary[];
 }
 
+export type PnlDistributionMode = 'monthly' | 'weekly' | 'daily';
+
 export interface PeriodRPoint {
   period: string;
   label: string;
@@ -175,6 +177,7 @@ export interface PerformanceStats {
   recoveryFactor: number | null;
   riskOfRuinPct: number;
   monthlyBuckets: PeriodRPoint[];
+  weeklyBuckets: PeriodRPoint[];
   dailyBuckets: PeriodRPoint[];
   equityPoints: {
     index: number;

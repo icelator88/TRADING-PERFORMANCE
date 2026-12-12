@@ -265,6 +265,7 @@ export function calculatePerformanceStats(trades: TradeRecord[]): PerformanceSta
   const tradeReturns: number[] = [];
 
   const monthlyMap = new Map<string, { netR: number; count: number }>();
+  const weeklyMap = new Map<string, { netR: number; count: number }>();
   const dailyMap = new Map<string, { netR: number; count: number }>();
 
   const equityPoints: PerformanceStats['equityPoints'] = [
@@ -337,7 +338,7 @@ export function calculatePerformanceStats(trades: TradeRecord[]): PerformanceSta
     const ddAbs = peakR - netR;
     if (ddAbs > maxDrawdownR) maxDrawdownR = ddAbs;
 
-    // Aggregate monthly and daily buckets without intermediate rounding drift
+    // Aggregate monthly, weekly, and daily buckets without intermediate rounding drift
     if (/^\d{4}-\d{2}-\d{2}$/.test(trade.date)) {
       const mKey = trade.date.slice(0, 7);
       const prevM = monthlyMap.get(mKey) ?? { netR: 0, count: 0 };
@@ -345,6 +346,16 @@ export function calculatePerformanceStats(trades: TradeRecord[]): PerformanceSta
         netR: prevM.netR + deltaR,
         count: prevM.count + 1,
       });
+
+      const wBounds = getCalendarWeekBounds(trade.date);
+      if (wBounds) {
+        const wKey = wBounds.weekStart;
+        const prevW = weeklyMap.get(wKey) ?? { netR: 0, count: 0 };
+        weeklyMap.set(wKey, {
+          netR: prevW.netR + deltaR,
+          count: prevW.count + 1,
+        });
+      }
 
       const dKey = trade.date;
       const prevD = dailyMap.get(dKey) ?? { netR: 0, count: 0 };
@@ -488,6 +499,15 @@ export function calculatePerformanceStats(trades: TradeRecord[]): PerformanceSta
       tradesCount: data.count,
     }));
 
+  const weeklyBuckets: PeriodRPoint[] = Array.from(weeklyMap.entries())
+    .sort((a, b) => a[0].localeCompare(b[0]))
+    .map(([period, data]) => ({
+      period,
+      label: formatShortDate(period),
+      netR: roundTo(data.netR, 2),
+      tradesCount: data.count,
+    }));
+
   const dailyBuckets: PeriodRPoint[] = Array.from(dailyMap.entries())
     .sort((a, b) => a[0].localeCompare(b[0]))
     .map(([period, data]) => ({
@@ -534,6 +554,7 @@ export function calculatePerformanceStats(trades: TradeRecord[]): PerformanceSta
     recoveryFactor,
     riskOfRuinPct,
     monthlyBuckets,
+    weeklyBuckets,
     dailyBuckets,
     equityPoints,
   };
@@ -652,6 +673,10 @@ function getCalendarWeekBounds(isoDate: string): {
     weekEnd: formatUtcDateIso(sunday),
     mondayMs: monday.getTime(),
   };
+}
+
+export function getWeekMondayIso(isoDate: string): string | null {
+  return getCalendarWeekBounds(isoDate)?.weekStart ?? null;
 }
 
 /**
