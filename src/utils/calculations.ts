@@ -899,6 +899,7 @@ export interface LastWeeksLastKeyResult {
   currentWeek: WeekComparisonPair | null;
   w1: WeekComparisonPair | null;
   w2: WeekComparisonPair | null;
+  weeksByOffset: (WeekComparisonPair | null)[];
   propKeyMethod: PropKeyMethodResult;
 }
 
@@ -1133,11 +1134,26 @@ export function calculateLastWeeksAndLastKey(
   };
 
   const currentWeekStart = todayBounds?.weekStart ?? null;
+  const w3Start = w2Start ? addDaysToIsoDate(w2Start, -7) : null;
+  const w4Start = w2Start ? addDaysToIsoDate(w2Start, -14) : null;
+  const w5Start = w2Start ? addDaysToIsoDate(w2Start, -21) : null;
+
+  const currentWeek = buildPair(currentWeekStart);
+  const w1 = buildPair(w1Start);
+  const w2 = buildPair(w2Start);
 
   return {
-    currentWeek: buildPair(currentWeekStart),
-    w1: buildPair(w1Start),
-    w2: buildPair(w2Start),
+    currentWeek,
+    w1,
+    w2,
+    weeksByOffset: [
+      currentWeek,
+      w1,
+      w2,
+      buildPair(w3Start),
+      buildPair(w4Start),
+      buildPair(w5Start),
+    ],
     propKeyMethod: computePropKeyMethod(
       btData.weekMap,
       btData.trackedAssets,

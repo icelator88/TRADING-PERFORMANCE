@@ -1,5 +1,5 @@
 import { memo, useEffect, useMemo, useState } from 'react';
-import { ChevronDown, ChevronRight, ExternalLink, LineChart, X } from 'lucide-react';
+import { ChevronDown, ChevronLeft, ChevronRight, ExternalLink, LineChart, X } from 'lucide-react';
 import type { Language, TradeRecord } from '../types/trading';
 import {
   formatDisplayDate,
@@ -609,7 +609,8 @@ export const LastWeeksLastKeySection = memo(function LastWeeksLastKeySection({
   data,
   lang,
 }: LastWeeksLastKeySectionProps) {
-  const [expandedWeek, setExpandedWeek] = useState<'w1' | 'w2' | 'current' | null>(null);
+  const [weekOffset, setWeekOffset] = useState(0);
+  const [expandedWeekOffset, setExpandedWeekOffset] = useState<number | null>(null);
   const [previewImage, setPreviewImage] = useState<{
     src: string;
     label: string;
@@ -626,20 +627,49 @@ export const LastWeeksLastKeySection = memo(function LastWeeksLastKeySection({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [previewImage]);
 
-  const activePair =
-    expandedWeek === 'w1'
-      ? data.w1
-      : expandedWeek === 'w2'
-        ? data.w2
-        : expandedWeek === 'current'
+  const orderedWeeklyCards = useMemo(() => {
+    const offsets = [2 + weekOffset, 1 + weekOffset, weekOffset];
+    const items = offsets.map((offset, idx) => {
+      const fallbackPair =
+        offset === 0
           ? data.currentWeek
-          : null;
-  const activeTitle =
-    expandedWeek === 'w1'
-      ? 'Last Week (W-1)'
-      : expandedWeek === 'w2'
-        ? 'Previous Week (W-2)'
-        : 'Current Week';
+          : offset === 1
+            ? data.w1
+            : offset === 2
+              ? data.w2
+              : null;
+      const pair = data.weeksByOffset[offset] ?? fallbackPair;
+      const title =
+        weekOffset === 0
+          ? offset === 2
+            ? 'Previous Week (W-2)'
+            : offset === 1
+              ? 'Last Week (W-1)'
+              : 'Current Week'
+          : `W-${offset}`;
+      return {
+        offset,
+        fallbackOrder: idx,
+        title,
+        pair,
+      };
+    });
+
+    return items.sort((a, b) => {
+      if (a.pair?.weekStart && b.pair?.weekStart) {
+        const cmp = a.pair.weekStart.localeCompare(b.pair.weekStart);
+        if (cmp !== 0) return cmp;
+      }
+      return a.fallbackOrder - b.fallbackOrder;
+    });
+  }, [data.weeksByOffset, data.w2, data.w1, data.currentWeek, weekOffset]);
+
+  const activeCard =
+    expandedWeekOffset !== null
+      ? orderedWeeklyCards.find((card) => card.offset === expandedWeekOffset) ?? null
+      : null;
+  const activePair = activeCard?.pair ?? null;
+  const activeTitle = activeCard?.title ?? '';
 
   const weekDiffs = useMemo(() => {
     if (!activePair) {
@@ -653,30 +683,6 @@ export const LastWeeksLastKeySection = memo(function LastWeeksLastKeySection({
       activePair.live.trades,
     );
   }, [activePair]);
-
-  const orderedWeeklyCards = useMemo(() => {
-    const fallbackOrder: Record<'w2' | 'w1' | 'current', number> = {
-      w2: 0,
-      w1: 1,
-      current: 2,
-    };
-    const items: Array<{
-      key: 'w2' | 'w1' | 'current';
-      title: string;
-      pair: WeekComparisonPair | null;
-    }> = [
-      { key: 'w2', title: 'Previous Week (W-2)', pair: data.w2 },
-      { key: 'w1', title: 'Last Week (W-1)', pair: data.w1 },
-      { key: 'current', title: 'Current Week', pair: data.currentWeek },
-    ];
-    return items.sort((a, b) => {
-      if (a.pair?.weekStart && b.pair?.weekStart) {
-        const cmp = a.pair.weekStart.localeCompare(b.pair.weekStart);
-        if (cmp !== 0) return cmp;
-      }
-      return fallbackOrder[a.key] - fallbackOrder[b.key];
-    });
-  }, [data.w2, data.w1, data.currentWeek]);
 
   return (
     <section aria-label="LAST WEEKS & PROP KEY METHOD" className="space-y-3">
@@ -695,6 +701,62 @@ export const LastWeeksLastKeySection = memo(function LastWeeksLastKeySection({
                   : 'Confronta il Net R Lun–Ven tra Backtest e Journal Reale (esclusa PAUSA LAVORO). Differenza = Reale Net R − Backtest Net R.'
             }
           />
+          <div
+            role="group"
+            aria-label={
+              lang === 'en'
+                ? 'Shift visible weeks'
+                : lang === 'es'
+                  ? 'Desplazar semanas visibles'
+                  : 'Scorri settimane visibili'
+            }
+            className="inline-flex items-center gap-0.5 rounded-md border border-[#1E2634] bg-[#0B0E14] p-0.5"
+          >
+            <button
+              type="button"
+              disabled={weekOffset >= 3}
+              onClick={() => setWeekOffset((prev) => Math.min(3, prev + 1))}
+              aria-label={
+                lang === 'en'
+                  ? 'Previous week'
+                  : lang === 'es'
+                    ? 'Semana anterior'
+                    : 'Settimana precedente'
+              }
+              title={
+                lang === 'en'
+                  ? 'Previous week'
+                  : lang === 'es'
+                    ? 'Semana anterior'
+                    : 'Settimana precedente'
+              }
+              className="inline-flex h-6 w-6 items-center justify-center rounded text-slate-300 transition-colors hover:bg-[#141B27] hover:text-amber-300 disabled:cursor-not-allowed disabled:opacity-35 disabled:hover:bg-transparent disabled:hover:text-slate-300"
+            >
+              <ChevronLeft className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              disabled={weekOffset <= 0}
+              onClick={() => setWeekOffset((prev) => Math.max(0, prev - 1))}
+              aria-label={
+                lang === 'en'
+                  ? 'Next week'
+                  : lang === 'es'
+                    ? 'Semana siguiente'
+                    : 'Settimana successiva'
+              }
+              title={
+                lang === 'en'
+                  ? 'Next week'
+                  : lang === 'es'
+                    ? 'Semana siguiente'
+                    : 'Settimana successiva'
+              }
+              className="inline-flex h-6 w-6 items-center justify-center rounded text-slate-300 transition-colors hover:bg-[#141B27] hover:text-amber-300 disabled:cursor-not-allowed disabled:opacity-35 disabled:hover:bg-transparent disabled:hover:text-slate-300"
+            >
+              <ChevronRight className="h-3.5 w-3.5" />
+            </button>
+          </div>
         </div>
         <span className="text-xs text-slate-400">
           {lang === 'en'
@@ -708,12 +770,14 @@ export const LastWeeksLastKeySection = memo(function LastWeeksLastKeySection({
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
         {orderedWeeklyCards.map((card) => (
           <WeekComparisonCard
-            key={card.key}
+            key={`week_offset_${card.offset}`}
             title={card.title}
             pair={card.pair}
-            isExpanded={expandedWeek === card.key}
+            isExpanded={expandedWeekOffset === card.offset}
             onToggle={() =>
-              setExpandedWeek((prev) => (prev === card.key ? null : card.key))
+              setExpandedWeekOffset((prev) =>
+                prev === card.offset ? null : card.offset,
+              )
             }
             lang={lang}
           />
@@ -745,7 +809,7 @@ export const LastWeeksLastKeySection = memo(function LastWeeksLastKeySection({
 
             <button
               type="button"
-              onClick={() => setExpandedWeek(null)}
+              onClick={() => setExpandedWeekOffset(null)}
               aria-label="Close weekly breakdown"
               className="inline-flex items-center gap-1 rounded border border-[#263042] bg-[#0B0E14] px-2 py-1 text-[11px] font-medium text-slate-300 transition-colors hover:border-slate-500 hover:text-white"
             >
