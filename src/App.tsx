@@ -3330,6 +3330,22 @@ export function App() {
                     ? 'Max'
                     : dashboardBacktestStats.profitFactor.toFixed(2);
 
+                  const realExecuted = dashboardLiveStats.executedTradesCount;
+                  const realNetExpectancy = dashboardLiveStats.avgRExcludingUf;
+                  const realWinPct = dashboardLiveStats.winRatePct;
+                  const realLossPct =
+                    realExecuted > 0
+                      ? roundTo(
+                          ((dashboardLiveStats.losses +
+                            dashboardLiveStats.losingPartials) /
+                            realExecuted) *
+                            100,
+                          1,
+                        )
+                      : 0;
+                  const realAvgWinR = dashboardLiveStats.avgWinR;
+                  const realAvgLossR = dashboardLiveStats.avgLossR;
+
                   return (
                     <div className="rounded-lg border border-sky-500/45 bg-gradient-to-b from-sky-500/[0.08] to-[#121721] p-5 shadow-sm">
                       <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
@@ -3403,6 +3419,28 @@ export function App() {
                             : '(escl. UF)'}{' '}
                         · WR {btWinPct.toFixed(1)}% · PF{' '}
                         <span className="font-semibold text-slate-200">{btPfText}</span>
+                      </div>
+                      <div className="mt-2 border-t border-[#1E2634]/80 pt-2 font-mono text-[10px] leading-relaxed text-slate-400 tabular-nums">
+                        <span className="text-slate-500">
+                          {lang === 'en'
+                            ? 'Journal Reale (ref.):'
+                            : lang === 'es'
+                              ? 'Journal Reale (ref.):'
+                              : 'Journal Reale (rif.):'}
+                        </span>{' '}
+                        <span className="text-slate-300">{formatR(realNetExpectancy)}</span> /{' '}
+                        {lang === 'en'
+                          ? 'exec. trade'
+                          : lang === 'es'
+                            ? 'trade ejec.'
+                            : 'trade eseg.'}{' '}
+                        · ({realWinPct.toFixed(1)}% × +{realAvgWinR.toFixed(2)}R) - (
+                        {realLossPct.toFixed(1)}% × {realAvgLossR.toFixed(2)}R) · {realExecuted}{' '}
+                        {lang === 'en'
+                          ? 'exec.'
+                          : lang === 'es'
+                            ? 'ejec.'
+                            : 'eseg.'}
                       </div>
                     </div>
                   );
