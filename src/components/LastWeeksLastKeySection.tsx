@@ -654,6 +654,30 @@ export const LastWeeksLastKeySection = memo(function LastWeeksLastKeySection({
     );
   }, [activePair]);
 
+  const orderedWeeklyCards = useMemo(() => {
+    const fallbackOrder: Record<'w2' | 'w1' | 'current', number> = {
+      w2: 0,
+      w1: 1,
+      current: 2,
+    };
+    const items: Array<{
+      key: 'w2' | 'w1' | 'current';
+      title: string;
+      pair: WeekComparisonPair | null;
+    }> = [
+      { key: 'w2', title: 'Previous Week (W-2)', pair: data.w2 },
+      { key: 'w1', title: 'Last Week (W-1)', pair: data.w1 },
+      { key: 'current', title: 'Current Week', pair: data.currentWeek },
+    ];
+    return items.sort((a, b) => {
+      if (a.pair?.weekStart && b.pair?.weekStart) {
+        const cmp = a.pair.weekStart.localeCompare(b.pair.weekStart);
+        if (cmp !== 0) return cmp;
+      }
+      return fallbackOrder[a.key] - fallbackOrder[b.key];
+    });
+  }, [data.w2, data.w1, data.currentWeek]);
+
   return (
     <section aria-label="LAST WEEKS & PROP KEY METHOD" className="space-y-3">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
@@ -682,33 +706,18 @@ export const LastWeeksLastKeySection = memo(function LastWeeksLastKeySection({
       </div>
 
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <WeekComparisonCard
-          title="Last Week (W-1)"
-          pair={data.w1}
-          isExpanded={expandedWeek === 'w1'}
-          onToggle={() =>
-            setExpandedWeek((prev) => (prev === 'w1' ? null : 'w1'))
-          }
-          lang={lang}
-        />
-        <WeekComparisonCard
-          title="Previous Week (W-2)"
-          pair={data.w2}
-          isExpanded={expandedWeek === 'w2'}
-          onToggle={() =>
-            setExpandedWeek((prev) => (prev === 'w2' ? null : 'w2'))
-          }
-          lang={lang}
-        />
-        <WeekComparisonCard
-          title="Current Week"
-          pair={data.currentWeek}
-          isExpanded={expandedWeek === 'current'}
-          onToggle={() =>
-            setExpandedWeek((prev) => (prev === 'current' ? null : 'current'))
-          }
-          lang={lang}
-        />
+        {orderedWeeklyCards.map((card) => (
+          <WeekComparisonCard
+            key={card.key}
+            title={card.title}
+            pair={card.pair}
+            isExpanded={expandedWeek === card.key}
+            onToggle={() =>
+              setExpandedWeek((prev) => (prev === card.key ? null : card.key))
+            }
+            lang={lang}
+          />
+        ))}
         <PropKeyMethodCard propKey={data.propKeyMethod} lang={lang} />
       </div>
 
