@@ -426,6 +426,8 @@ export function saveActivePortfolioAssetsPreference(assets: string[] | null): vo
 
 export function getDefaultProjectionSettings(): ProjectionSettings {
   return {
+    dataSourceMode: 'manual',
+    dashboardIncludeUf: false,
     accountSizeUsd: 100000,
     riskPct: 0.4,
     phase1TargetPct: 8,
@@ -461,7 +463,13 @@ export function loadProjectionSettings(): ProjectionSettings {
         ? val.trim()
         : fallback;
 
+    const dataSourceMode =
+      parsed.dataSourceMode === 'dashboard' ? 'dashboard' : 'manual';
+    const dashboardIncludeUf = parsed.dashboardIncludeUf === true;
+
     return {
+      dataSourceMode,
+      dashboardIncludeUf,
       accountSizeUsd: readNonNeg(parsed.accountSizeUsd, defaults.accountSizeUsd),
       riskPct: readNonNeg(parsed.riskPct, defaults.riskPct),
       phase1TargetPct: readNonNeg(parsed.phase1TargetPct, defaults.phase1TargetPct),

@@ -248,7 +248,11 @@ export interface GoogleSheetSource {
   createdAt: number;
 }
 
+export type ProjectionDataSourceMode = 'manual' | 'dashboard';
+
 export interface ProjectionSettings {
+  dataSourceMode: ProjectionDataSourceMode;
+  dashboardIncludeUf: boolean;
   accountSizeUsd: number;
   riskPct: number;
   phase1TargetPct: number;

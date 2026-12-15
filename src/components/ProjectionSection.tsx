@@ -14,11 +14,17 @@ import {
   Calendar,
   CheckCircle2,
   Compass,
+  Lock,
   RotateCcw,
   ShieldAlert,
   TrendingUp,
 } from 'lucide-react';
-import type { Language, ProjectionSettings } from '../types/trading';
+import type {
+  Language,
+  PerformanceStats,
+  ProjectionDataSourceMode,
+  ProjectionSettings,
+} from '../types/trading';
 import { formatDisplayDate, roundTo } from '../utils/calculations';
 import {
   getDefaultProjectionSettings,
@@ -28,6 +34,7 @@ import {
 
 interface ProjectionSectionProps {
   lang: Language;
+  dashboardStats?: PerformanceStats;
 }
 
 interface ProjectionTooltipProps {
@@ -234,6 +241,7 @@ function formatSignedR(value: number): string {
 
 export const ProjectionSection = memo(function ProjectionSection({
   lang,
+  dashboardStats,
 }: ProjectionSectionProps) {
   const [settings, setSettings] = useState<ProjectionSettings>(() =>
     loadProjectionSettings(),
@@ -245,7 +253,10 @@ export const ProjectionSection = memo(function ProjectionSection({
   }, [settings]);
 
   const updateNumberField = (
-    field: Exclude<keyof ProjectionSettings, 'startDate' | 'targetDate'>,
+    field: Exclude<
+      keyof ProjectionSettings,
+      'startDate' | 'targetDate' | 'dataSourceMode' | 'dashboardIncludeUf'
+    >,
     rawValue: string,
     allowNegative = false,
   ) => {
@@ -256,9 +267,87 @@ export const ProjectionSection = memo(function ProjectionSection({
     setSettings((prev) => ({ ...prev, [field]: clamped }));
   };
 
+  const handleDataSourceChange = (mode: ProjectionDataSourceMode) => {
+    setSettings((prev) => ({ ...prev, dataSourceMode: mode }));
+  };
+
   const handleResetDefaults = () => {
     setSettings(getDefaultProjectionSettings());
   };
+
+  const isDashboardMode = settings.dataSourceMode === 'dashboard';
+
+  const dashboardDerived = useMemo(() => {
+    if (!dashboardStats) {
+      return {
+        hasData: false,
+        usedTradesCount: 0,
+        expectancyR: null as number | null,
+        historicalMaxDdR: null as number | null,
+        avgTradesPerWeek: null as number | null,
+      };
+    }
+
+    const usedTradesCount = settings.dashboardIncludeUf
+      ? dashboardStats.totalTrades
+      : dashboardStats.executedTradesCount;
+
+    const rawExpectancy = settings.dashboardIncludeUf
+      ? dashboardStats.expectancyR
+      : dashboardStats.avgRExcludingUf;
+    const rawMaxDdR = Math.abs(dashboardStats.maxDrawdownR);
+    const weeksSpan = Math.max(1, dashboardStats.daysSpan / 7);
+    const rawAvgTradesPerWeek =
+      usedTradesCount > 0 && dashboardStats.daysSpan > 0
+        ? roundTo(usedTradesCount / weeksSpan, 2)
+        : null;
+
+    const valid =
+      usedTradesCount > 0 &&
+      Number.isFinite(rawExpectancy) &&
+      Number.isFinite(rawMaxDdR) &&
+      rawAvgTradesPerWeek !== null &&
+      Number.isFinite(rawAvgTradesPerWeek);
+
+    if (!valid) {
+      return {
+        hasData: false,
+        usedTradesCount: 0,
+        expectancyR: null,
+        historicalMaxDdR: null,
+        avgTradesPerWeek: null,
+      };
+    }
+
+    return {
+      hasData: true,
+      usedTradesCount,
+      expectancyR: rawExpectancy,
+      historicalMaxDdR: rawMaxDdR,
+      avgTradesPerWeek: rawAvgTradesPerWeek,
+    };
+  }, [dashboardStats, settings.dashboardIncludeUf]);
+
+  const effectiveHistoricalMaxDdR =
+    isDashboardMode &&
+    dashboardDerived.hasData &&
+    dashboardDerived.historicalMaxDdR !== null
+      ? dashboardDerived.historicalMaxDdR
+      : settings.historicalMaxDdR;
+
+  const effectiveExpectancyR =
+    isDashboardMode &&
+    dashboardDerived.hasData &&
+    dashboardDerived.expectancyR !== null
+      ? dashboardDerived.expectancyR
+      : settings.avgExpectancyR;
+
+  const effectiveAvgTradesPerWeek =
+    isDashboardMode &&
+    dashboardDerived.hasData &&
+    dashboardDerived.avgTradesPerWeek !== null
+      ? dashboardDerived.avgTradesPerWeek
+      : settings.avgTradesPerWeek;
 
   const metrics = useMemo(() => {
     const accountSizeUsd = Math.max(0, settings.accountSizeUsd);
@@ -266,10 +355,10 @@ export const ProjectionSection = memo(function ProjectionSection({
     const phase1TargetPct = Math.max(0, settings.phase1TargetPct);
     const phase2TargetPct = Math.max(0, settings.phase2TargetPct);
     const maxTotalDrawdownPct = Math.max(0, settings.maxTotalDrawdownPct);
-    const historicalMaxDdR = Math.max(0, settings.historicalMaxDdR);
-    const avgExpectancyR = settings.avgExpectancyR;
+    const historicalMaxDdR = Math.max(0, effectiveHistoricalMaxDdR);
+    const avgExpectancyR = effectiveExpectancyR;
     const executionDragR = Math.max(0, settings.executionDragR);
-    const avgTradesPerWeek = Math.max(0, settings.avgTradesPerWeek);
+    const avgTradesPerWeek = Math.max(0, effectiveAvgTradesPerWeek);
 
     const oneRUsd = accountSizeUsd * (riskPct / 100);
     const hasValidRisk = riskPct > 0;
@@ -359,10 +448,25 @@ export const ProjectionSection = memo(function ProjectionSection({
       rawCompletionPct,
       surplusR: expectedNetR - totalRRequired,
     };
-  }, [settings]);
+  }, [
+    settings.accountSizeUsd,
+    settings.riskPct,
+    settings.phase1TargetPct,
+    settings.phase2TargetPct,
+    settings.maxTotalDrawdownPct,
+    settings.executionDragR,
+    settings.startDate,
+    settings.targetDate,
+    effectiveHistoricalMaxDdR,
+    effectiveExpectancyR,
+    effectiveAvgTradesPerWeek,
+  ]);
 
-  const isUfToggleActive = Math.abs(settings.avgExpectancyR - 0.34) < 0.0001;
-  const isBaseExpectancyActive = Math.abs(settings.avgExpectancyR - 0.46) < 0.0001;
+  const isUfToggleActive = isDashboardMode
+    ? settings.dashboardIncludeUf
+    : Math.abs(settings.avgExpectancyR - 0.34) < 0.0001;
+  const isBaseExpectancyActive =
+    !isDashboardMode && Math.abs(settings.avgExpectancyR - 0.46) < 0.0001;
 
   const isIt = lang === 'it';
   const isEs = lang === 'es';
@@ -391,6 +495,8 @@ export const ProjectionSection = memo(function ProjectionSection({
       : isEs
         ? 'Parámetros de Cuenta y Estrategia'
         : 'Account & Strategy Parameters',
+    dashboardOptionLabel: isIt ? 'Lettura Dashboard' : 'Dashboard',
+    manualOptionLabel: isIt ? 'Parametri Manuali' : 'Manual',
     progressTitle: isIt
       ? 'Progresso Atteso vs Soglie Fase 1 & P1 + P2'
       : isEs
@@ -434,6 +540,11 @@ export const ProjectionSection = memo(function ProjectionSection({
     : metrics.remainingDdBufferPct <= 1.5
       ? 'text-amber-300'
       : 'text-emerald-400';
+
+  const syncedInputClass =
+    'w-full cursor-not-allowed rounded-md border border-cyan-500/30 bg-[#0B0E14]/55 px-3 py-2 font-mono text-xs text-cyan-200 focus:outline-none tabular-nums';
+  const editableInputClass =
+    'w-full rounded-md border border-[#263042] bg-[#0B0E14] px-3 py-2 font-mono text-xs text-slate-100 focus:border-cyan-500 focus:outline-none tabular-nums';
 
   return (
     <div className="space-y-6">
@@ -764,7 +875,7 @@ export const ProjectionSection = memo(function ProjectionSection({
               className={`mt-0.5 font-mono text-sm font-semibold tabular-nums ${
                 metrics.minAvgRNeeded === null
                   ? 'text-slate-400'
-                  : settings.avgExpectancyR >= metrics.minAvgRNeeded
+                  : effectiveExpectancyR >= metrics.minAvgRNeeded
                     ? 'text-emerald-400'
                     : 'text-amber-300'
               }`}
@@ -779,7 +890,62 @@ export const ProjectionSection = memo(function ProjectionSection({
 
       {/* Editable Inputs Grid */}
       <section className="rounded-lg border border-[#1E2634] bg-[#121721] p-5 shadow-sm">
-        <h2 className="text-sm font-semibold text-slate-100">{copy.inputsTitle}</h2>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <h2 className="text-sm font-semibold text-slate-100">{copy.inputsTitle}</h2>
+
+            {isDashboardMode ? (
+              dashboardDerived.hasData ? (
+                <span className="inline-flex items-center gap-1.5 rounded border border-emerald-500/40 bg-emerald-500/10 px-2 py-0.5 font-mono text-[11px] font-medium text-emerald-300 tabular-nums">
+                  <Lock className="h-3 w-3 shrink-0" />
+                  <span>
+                    Dati Dashboard: {dashboardDerived.usedTradesCount} trade (
+                    {settings.dashboardIncludeUf ? 'incl. UF' : 'escl. UF'})
+                  </span>
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1.5 rounded border border-amber-500/45 bg-amber-500/10 px-2 py-0.5 text-[11px] font-medium text-amber-300">
+                  <AlertTriangle className="h-3 w-3 shrink-0" />
+                  <span>
+                    Nessun trade disponibile nella Dashboard: mantenuti i valori
+                    precedenti
+                  </span>
+                </span>
+              )
+            ) : null}
+          </div>
+
+          <div
+            role="group"
+            aria-label={isIt ? 'Modalità sorgente dati' : 'Data source mode'}
+            className="inline-flex items-center rounded-md border border-[#263042] bg-[#0B0E14] p-0.5 text-xs"
+          >
+            <button
+              type="button"
+              aria-pressed={!isDashboardMode}
+              onClick={() => handleDataSourceChange('manual')}
+              className={`rounded px-2.5 py-1 font-medium transition-colors whitespace-nowrap ${
+                !isDashboardMode
+                  ? 'bg-cyan-600 text-white shadow-xs'
+                  : 'text-slate-400 hover:text-slate-100'
+              }`}
+            >
+              {copy.manualOptionLabel}
+            </button>
+            <button
+              type="button"
+              aria-pressed={isDashboardMode}
+              onClick={() => handleDataSourceChange('dashboard')}
+              className={`rounded px-2.5 py-1 font-medium transition-colors whitespace-nowrap ${
+                isDashboardMode
+                  ? 'bg-emerald-600 text-white shadow-xs'
+                  : 'text-slate-400 hover:text-slate-100'
+              }`}
+            >
+              {copy.dashboardOptionLabel}
+            </button>
+          </div>
+        </div>
 
         <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
           {/* Account Size USD */}
@@ -803,7 +969,7 @@ export const ProjectionSection = memo(function ProjectionSection({
               step={1000}
               value={settings.accountSizeUsd}
               onChange={(e) => updateNumberField('accountSizeUsd', e.target.value)}
-              className="w-full rounded-md border border-[#263042] bg-[#0B0E14] px-3 py-2 font-mono text-xs text-slate-100 focus:border-cyan-500 focus:outline-none tabular-nums"
+              className={editableInputClass}
             />
           </div>
 
@@ -851,7 +1017,7 @@ export const ProjectionSection = memo(function ProjectionSection({
               step={0.05}
               value={settings.riskPct}
               onChange={(e) => updateNumberField('riskPct', e.target.value)}
-              className="w-full rounded-md border border-[#263042] bg-[#0B0E14] px-3 py-2 font-mono text-xs text-slate-100 focus:border-cyan-500 focus:outline-none tabular-nums"
+              className={editableInputClass}
             />
           </div>
 
@@ -876,7 +1042,7 @@ export const ProjectionSection = memo(function ProjectionSection({
               step={0.5}
               value={settings.phase1TargetPct}
               onChange={(e) => updateNumberField('phase1TargetPct', e.target.value)}
-              className="w-full rounded-md border border-[#263042] bg-[#0B0E14] px-3 py-2 font-mono text-xs text-slate-100 focus:border-cyan-500 focus:outline-none tabular-nums"
+              className={editableInputClass}
             />
           </div>
 
@@ -901,7 +1067,7 @@ export const ProjectionSection = memo(function ProjectionSection({
               step={0.5}
               value={settings.phase2TargetPct}
               onChange={(e) => updateNumberField('phase2TargetPct', e.target.value)}
-              className="w-full rounded-md border border-[#263042] bg-[#0B0E14] px-3 py-2 font-mono text-xs text-slate-100 focus:border-cyan-500 focus:outline-none tabular-nums"
+              className={editableInputClass}
             />
           </div>
 
@@ -928,36 +1094,49 @@ export const ProjectionSection = memo(function ProjectionSection({
               onChange={(e) =>
                 updateNumberField('maxTotalDrawdownPct', e.target.value)
               }
-              className="w-full rounded-md border border-[#263042] bg-[#0B0E14] px-3 py-2 font-mono text-xs text-slate-100 focus:border-cyan-500 focus:outline-none tabular-nums"
+              className={editableInputClass}
             />
           </div>
 
           {/* Historical Max DD in R */}
           <div className="space-y-1.5">
-            <div className="flex items-center gap-1.5">
-              <label
-                htmlFor={`${baseId}-hist-dd-r`}
-                className="text-xs font-medium text-slate-300"
-              >
-                Historical Max DD (R)
-              </label>
-              <ProjectionTooltip
-                label="Historical Max DD (R)"
-                text="Peggior drawdown storico registrato nel tuo backtest o diario reale, espresso in unità R."
-              />
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                <label
+                  htmlFor={`${baseId}-hist-dd-r`}
+                  className="text-xs font-medium text-slate-300"
+                >
+                  Historical Max DD (R)
+                </label>
+                <ProjectionTooltip
+                  label="Historical Max DD (R)"
+                  text="Peggior drawdown storico registrato nel tuo backtest o diario reale, espresso in unità R."
+                />
+              </div>
+              {isDashboardMode ? (
+                <Lock
+                  aria-label="Sola lettura (Dashboard)"
+                  className="h-3 w-3 shrink-0 text-cyan-400/80"
+                />
+              ) : null}
             </div>
             <input
               id={`${baseId}-hist-dd-r`}
               type="number"
               min={0}
               step={0.5}
-              value={settings.historicalMaxDdR}
-              onChange={(e) => updateNumberField('historicalMaxDdR', e.target.value)}
-              className="w-full rounded-md border border-[#263042] bg-[#0B0E14] px-3 py-2 font-mono text-xs text-slate-100 focus:border-cyan-500 focus:outline-none tabular-nums"
+              readOnly={isDashboardMode}
+              aria-readonly={isDashboardMode}
+              value={effectiveHistoricalMaxDdR}
+              onChange={(e) => {
+                if (isDashboardMode) return;
+                updateNumberField('historicalMaxDdR', e.target.value);
+              }}
+              className={isDashboardMode ? syncedInputClass : editableInputClass}
             />
           </div>
 
-          {/* Backtest Expectancy Avg R + 0.34 UF toggle */}
+          {/* Backtest Expectancy Avg R + UF toggle */}
           <div className="space-y-1.5">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-1.5">
@@ -972,34 +1151,58 @@ export const ProjectionSection = memo(function ProjectionSection({
                   text="Guadagno medio atteso per singola operazione espresso in R. Il tasto rapido imposta 0.34 R includendo anche i trade UF."
                 />
               </div>
-              <button
-                type="button"
-                onClick={() =>
-                  setSettings((prev) => ({
-                    ...prev,
-                    avgExpectancyR: isUfToggleActive ? 0.46 : 0.34,
-                  }))
-                }
-                className={`rounded border px-2 py-0.5 font-mono text-[10px] font-semibold transition-colors ${
-                  isUfToggleActive
-                    ? 'border-emerald-500/60 bg-emerald-500/20 text-emerald-300'
-                    : isBaseExpectancyActive
-                      ? 'border-[#263042] bg-[#0B0E14] text-slate-300 hover:border-emerald-500/40'
-                      : 'border-[#263042] bg-[#0B0E14] text-slate-400 hover:border-emerald-500/40 hover:text-emerald-300'
-                }`}
-              >
-                {isUfToggleActive ? '0.34 R (incl. UF) ✓' : '0.34 R (incl. UF)'}
-              </button>
+              <div className="flex items-center gap-1.5">
+                {isDashboardMode ? (
+                  <Lock
+                    aria-label="Sola lettura (Dashboard)"
+                    className="h-3 w-3 shrink-0 text-cyan-400/80"
+                  />
+                ) : null}
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (isDashboardMode) {
+                      setSettings((prev) => ({
+                        ...prev,
+                        dashboardIncludeUf: !prev.dashboardIncludeUf,
+                      }));
+                    } else {
+                      setSettings((prev) => ({
+                        ...prev,
+                        avgExpectancyR: isUfToggleActive ? 0.46 : 0.34,
+                      }));
+                    }
+                  }}
+                  className={`rounded border px-2 py-0.5 font-mono text-[10px] font-semibold transition-colors ${
+                    isUfToggleActive
+                      ? 'border-emerald-500/60 bg-emerald-500/20 text-emerald-300'
+                      : isBaseExpectancyActive
+                        ? 'border-[#263042] bg-[#0B0E14] text-slate-300 hover:border-emerald-500/40'
+                        : 'border-[#263042] bg-[#0B0E14] text-slate-400 hover:border-emerald-500/40 hover:text-emerald-300'
+                  }`}
+                >
+                  {isDashboardMode
+                    ? isUfToggleActive
+                      ? 'Incl. UF ✓'
+                      : 'Incl. UF'
+                    : isUfToggleActive
+                      ? '0.34 R (incl. UF) ✓'
+                      : '0.34 R (incl. UF)'}
+                </button>
+              </div>
             </div>
             <input
               id={`${baseId}-expectancy-r`}
               type="number"
               step={0.01}
-              value={settings.avgExpectancyR}
-              onChange={(e) =>
-                updateNumberField('avgExpectancyR', e.target.value, true)
-              }
-              className="w-full rounded-md border border-[#263042] bg-[#0B0E14] px-3 py-2 font-mono text-xs text-slate-100 focus:border-cyan-500 focus:outline-none tabular-nums"
+              readOnly={isDashboardMode}
+              aria-readonly={isDashboardMode}
+              value={effectiveExpectancyR}
+              onChange={(e) => {
+                if (isDashboardMode) return;
+                updateNumberField('avgExpectancyR', e.target.value, true);
+              }}
+              className={isDashboardMode ? syncedInputClass : editableInputClass}
             />
           </div>
 
@@ -1024,32 +1227,45 @@ export const ProjectionSection = memo(function ProjectionSection({
               step={0.5}
               value={settings.executionDragR}
               onChange={(e) => updateNumberField('executionDragR', e.target.value)}
-              className="w-full rounded-md border border-[#263042] bg-[#0B0E14] px-3 py-2 font-mono text-xs text-slate-100 focus:border-cyan-500 focus:outline-none tabular-nums"
+              className={editableInputClass}
             />
           </div>
 
           {/* Average Trades per Week */}
           <div className="space-y-1.5">
-            <div className="flex items-center gap-1.5">
-              <label
-                htmlFor={`${baseId}-trades-week`}
-                className="text-xs font-medium text-slate-300"
-              >
-                Avg Trades / Week
-              </label>
-              <ProjectionTooltip
-                label="Avg Trades / Week"
-                text="Numero medio di operazioni che apri in una settimana normale."
-              />
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                <label
+                  htmlFor={`${baseId}-trades-week`}
+                  className="text-xs font-medium text-slate-300"
+                >
+                  Avg Trades / Week
+                </label>
+                <ProjectionTooltip
+                  label="Avg Trades / Week"
+                  text="Numero medio di operazioni che apri in una settimana normale."
+                />
+              </div>
+              {isDashboardMode ? (
+                <Lock
+                  aria-label="Sola lettura (Dashboard)"
+                  className="h-3 w-3 shrink-0 text-cyan-400/80"
+                />
+              ) : null}
             </div>
             <input
               id={`${baseId}-trades-week`}
               type="number"
               min={0}
               step={0.1}
-              value={settings.avgTradesPerWeek}
-              onChange={(e) => updateNumberField('avgTradesPerWeek', e.target.value)}
-              className="w-full rounded-md border border-[#263042] bg-[#0B0E14] px-3 py-2 font-mono text-xs text-slate-100 focus:border-cyan-500 focus:outline-none tabular-nums"
+              readOnly={isDashboardMode}
+              aria-readonly={isDashboardMode}
+              value={effectiveAvgTradesPerWeek}
+              onChange={(e) => {
+                if (isDashboardMode) return;
+                updateNumberField('avgTradesPerWeek', e.target.value);
+              }}
+              className={isDashboardMode ? syncedInputClass : editableInputClass}
             />
           </div>
 
@@ -1074,7 +1290,7 @@ export const ProjectionSection = memo(function ProjectionSection({
               onChange={(e) =>
                 setSettings((prev) => ({ ...prev, startDate: e.target.value }))
               }
-              className="w-full rounded-md border border-[#263042] bg-[#0B0E14] px-3 py-2 font-mono text-xs text-slate-100 focus:border-cyan-500 focus:outline-none"
+              className={editableInputClass}
             />
           </div>
 
@@ -1099,7 +1315,7 @@ export const ProjectionSection = memo(function ProjectionSection({
               onChange={(e) =>
                 setSettings((prev) => ({ ...prev, targetDate: e.target.value }))
               }
-              className="w-full rounded-md border border-[#263042] bg-[#0B0E14] px-3 py-2 font-mono text-xs text-slate-100 focus:border-cyan-500 focus:outline-none"
+              className={editableInputClass}
             />
           </div>
         </div>

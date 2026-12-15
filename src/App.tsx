@@ -4638,7 +4638,9 @@ export function App() {
           </div>
         ) : null}
 
-        {activeTab === 'projection' ? <ProjectionSection lang={lang} /> : null}
+        {activeTab === 'projection' ? (
+          <ProjectionSection lang={lang} dashboardStats={dashboardBacktestStats} />
+        ) : null}
       </main>
 
       {toast ? (
