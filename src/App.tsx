@@ -753,6 +753,15 @@ export function App() {
     [dashboardPortfolioBacktest],
   );
 
+  // Pure Backtest-only stats for Projection "Lettura Dashboard" mode (never includes Journal Reale or Trade Non Presi)
+  const projectionBacktestStats = useMemo(
+    () =>
+      calculatePerformanceStats(
+        backtestTrades.filter((tr) => tr.category === 'backtest'),
+      ),
+    [backtestTrades],
+  );
+
   const liveTradesForStats = useMemo(
     () => dashboardPortfolioLive.filter((tr) => !isPausaLavoroTrade(tr)),
     [dashboardPortfolioLive],
@@ -4639,7 +4648,7 @@ export function App() {
         ) : null}
 
         {activeTab === 'projection' ? (
-          <ProjectionSection lang={lang} dashboardStats={dashboardBacktestStats} />
+          <ProjectionSection lang={lang} dashboardStats={projectionBacktestStats} />
         ) : null}
       </main>
 

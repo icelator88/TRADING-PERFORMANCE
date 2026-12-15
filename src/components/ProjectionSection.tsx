@@ -284,7 +284,6 @@ export const ProjectionSection = memo(function ProjectionSection({
         usedTradesCount: 0,
         expectancyR: null as number | null,
         historicalMaxDdR: null as number | null,
-        avgTradesPerWeek: null as number | null,
       };
     }
 
@@ -296,18 +295,11 @@ export const ProjectionSection = memo(function ProjectionSection({
       ? dashboardStats.expectancyR
       : dashboardStats.avgRExcludingUf;
     const rawMaxDdR = Math.abs(dashboardStats.maxDrawdownR);
-    const weeksSpan = Math.max(1, dashboardStats.daysSpan / 7);
-    const rawAvgTradesPerWeek =
-      usedTradesCount > 0 && dashboardStats.daysSpan > 0
-        ? roundTo(usedTradesCount / weeksSpan, 2)
-        : null;
 
     const valid =
       usedTradesCount > 0 &&
       Number.isFinite(rawExpectancy) &&
-      Number.isFinite(rawMaxDdR) &&
-      rawAvgTradesPerWeek !== null &&
-      Number.isFinite(rawAvgTradesPerWeek);
+      Number.isFinite(rawMaxDdR);
 
     if (!valid) {
       return {
@@ -315,7 +307,6 @@ export const ProjectionSection = memo(function ProjectionSection({
         usedTradesCount: 0,
         expectancyR: null,
         historicalMaxDdR: null,
-        avgTradesPerWeek: null,
       };
     }
 
@@ -324,7 +315,6 @@ export const ProjectionSection = memo(function ProjectionSection({
       usedTradesCount,
       expectancyR: rawExpectancy,
       historicalMaxDdR: rawMaxDdR,
-      avgTradesPerWeek: rawAvgTradesPerWeek,
     };
   }, [dashboardStats, settings.dashboardIncludeUf]);
 
@@ -342,12 +332,7 @@ export const ProjectionSection = memo(function ProjectionSection({
       ? dashboardDerived.expectancyR
       : settings.avgExpectancyR;
 
-  const effectiveAvgTradesPerWeek =
-    isDashboardMode &&
-    dashboardDerived.hasData &&
-    dashboardDerived.avgTradesPerWeek !== null
-      ? dashboardDerived.avgTradesPerWeek
-      : settings.avgTradesPerWeek;
+  const effectiveAvgTradesPerWeek = settings.avgTradesPerWeek;
 
   const metrics = useMemo(() => {
     const accountSizeUsd = Math.max(0, settings.accountSizeUsd);
@@ -899,15 +884,14 @@ export const ProjectionSection = memo(function ProjectionSection({
                 <span className="inline-flex items-center gap-1.5 rounded border border-emerald-500/40 bg-emerald-500/10 px-2 py-0.5 font-mono text-[11px] font-medium text-emerald-300 tabular-nums">
                   <Lock className="h-3 w-3 shrink-0" />
                   <span>
-                    Dati Dashboard: {dashboardDerived.usedTradesCount} trade (
-                    {settings.dashboardIncludeUf ? 'incl. UF' : 'escl. UF'})
+                    Sincronizzato da Backtest ({dashboardDerived.usedTradesCount} trade)
                   </span>
                 </span>
               ) : (
                 <span className="inline-flex items-center gap-1.5 rounded border border-amber-500/45 bg-amber-500/10 px-2 py-0.5 text-[11px] font-medium text-amber-300">
                   <AlertTriangle className="h-3 w-3 shrink-0" />
                   <span>
-                    Nessun trade disponibile nella Dashboard: mantenuti i valori
+                    Nessun trade Backtest disponibile: mantenuti i valori
                     precedenti
                   </span>
                 </span>
@@ -1233,39 +1217,26 @@ export const ProjectionSection = memo(function ProjectionSection({
 
           {/* Average Trades per Week */}
           <div className="space-y-1.5">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5">
-                <label
-                  htmlFor={`${baseId}-trades-week`}
-                  className="text-xs font-medium text-slate-300"
-                >
-                  Avg Trades / Week
-                </label>
-                <ProjectionTooltip
-                  label="Avg Trades / Week"
-                  text="Numero medio di operazioni che apri in una settimana normale."
-                />
-              </div>
-              {isDashboardMode ? (
-                <Lock
-                  aria-label="Sola lettura (Dashboard)"
-                  className="h-3 w-3 shrink-0 text-cyan-400/80"
-                />
-              ) : null}
+            <div className="flex items-center gap-1.5">
+              <label
+                htmlFor={`${baseId}-trades-week`}
+                className="text-xs font-medium text-slate-300"
+              >
+                Avg Trades / Week
+              </label>
+              <ProjectionTooltip
+                label="Avg Trades / Week"
+                text="Numero medio di operazioni che apri in una settimana normale."
+              />
             </div>
             <input
               id={`${baseId}-trades-week`}
               type="number"
               min={0}
               step={0.1}
-              readOnly={isDashboardMode}
-              aria-readonly={isDashboardMode}
-              value={effectiveAvgTradesPerWeek}
-              onChange={(e) => {
-                if (isDashboardMode) return;
-                updateNumberField('avgTradesPerWeek', e.target.value);
-              }}
-              className={isDashboardMode ? syncedInputClass : editableInputClass}
+              value={settings.avgTradesPerWeek}
+              onChange={(e) => updateNumberField('avgTradesPerWeek', e.target.value)}
+              className={editableInputClass}
             />
           </div>
 
