@@ -6,6 +6,7 @@ export interface TranslationSet {
     backtest: string; // Protected: always "Backtest"
     live: string; // Protected: always "Live Journaling"
     missed: string;
+    projection: string;
     newTrade: string;
   };
   akinator: {
@@ -182,6 +183,7 @@ export const TRANSLATIONS: Record<Language, TranslationSet> = {
       backtest: 'Backtest',
       live: 'Live Journaling',
       missed: 'Missed Trades',
+      projection: 'Projection',
       newTrade: 'New Trade',
     },
     akinator: {
@@ -356,6 +358,7 @@ export const TRANSLATIONS: Record<Language, TranslationSet> = {
       backtest: 'Backtest',
       live: 'Journal Reale',
       missed: 'Trade Non Presi',
+      projection: 'Projection',
       newTrade: 'Nuova Operazione',
     },
     akinator: {
@@ -530,6 +533,7 @@ export const TRANSLATIONS: Record<Language, TranslationSet> = {
       backtest: 'Backtest',
       live: 'Live Journaling',
       missed: 'Trades No Tomados',
+      projection: 'Projection',
       newTrade: 'Nueva Operación',
     },
     akinator: {

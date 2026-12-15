@@ -1,6 +1,6 @@
 export type Language = 'en' | 'it' | 'es';
 
-export type ActiveTab = 'dashboard' | 'backtest' | 'live' | 'missed';
+export type ActiveTab = 'dashboard' | 'backtest' | 'live' | 'missed' | 'projection';
 
 export type TradeCategory = 'backtest' | 'live' | 'missed';
 
@@ -247,3 +247,18 @@ export interface GoogleSheetSource {
   lastSyncSummary?: string;
   createdAt: number;
 }
+
+export interface ProjectionSettings {
+  accountSizeUsd: number;
+  riskPct: number;
+  phase1TargetPct: number;
+  phase2TargetPct: number;
+  maxTotalDrawdownPct: number;
+  historicalMaxDdR: number;
+  avgExpectancyR: number;
+  executionDragR: number;
+  avgTradesPerWeek: number;
+  startDate: string; // YYYY-MM-DD
+  targetDate: string; // YYYY-MM-DD
+}
+

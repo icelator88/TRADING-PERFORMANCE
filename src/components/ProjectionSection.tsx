@@ -1,0 +1,822 @@
+import { memo, useEffect, useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  Calendar,
+  CheckCircle2,
+  Compass,
+  RotateCcw,
+  ShieldAlert,
+  TrendingUp,
+} from 'lucide-react';
+import type { Language, ProjectionSettings } from '../types/trading';
+import { formatDisplayDate, roundTo } from '../utils/calculations';
+import {
+  getDefaultProjectionSettings,
+  loadProjectionSettings,
+  saveProjectionSettings,
+} from '../utils/storage';
+import { InfoTooltip } from './InfoTooltip';
+
+interface ProjectionSectionProps {
+  lang: Language;
+}
+
+const QUICK_RISK_PRESETS = [0.3, 0.4, 0.5] as const;
+
+function parseIsoDateUtcMs(iso: string): number | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso.trim());
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const utc = Date.UTC(year, month - 1, day);
+  const check = new Date(utc);
+  if (
+    check.getUTCFullYear() !== year ||
+    check.getUTCMonth() !== month - 1 ||
+    check.getUTCDate() !== day
+  ) {
+    return null;
+  }
+  return utc;
+}
+
+function addUtcDaysIso(startIso: string, daysToAdd: number): string | null {
+  const startMs = parseIsoDateUtcMs(startIso);
+  if (startMs === null || !Number.isFinite(daysToAdd)) return null;
+  const targetMs = startMs + Math.round(daysToAdd) * 86_400_000;
+  const d = new Date(targetMs);
+  const y = d.getUTCFullYear();
+  const m = String(d.getUTCMonth() + 1).padStart(2, '0');
+  const day = String(d.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function formatUsd(value: number): string {
+  if (!Number.isFinite(value)) return '$0';
+  const absVal = Math.abs(value);
+  const hasCents = Math.abs(absVal - Math.round(absVal)) >= 0.005;
+  const formatted = new Intl.NumberFormat('en-US', {
+    style: 'currency',
+    currency: 'USD',
+    minimumFractionDigits: hasCents ? 2 : 0,
+    maximumFractionDigits: hasCents ? 2 : 0,
+  }).format(absVal);
+  return value < 0 ? `-${formatted}` : formatted;
+}
+
+function formatSignedR(value: number): string {
+  if (!Number.isFinite(value)) return '0.00 R';
+  const rounded = roundTo(value, 2);
+  const sign = rounded > 0 ? '+' : rounded < 0 ? '-' : '';
+  return `${sign}${Math.abs(rounded).toFixed(2)} R`;
+}
+
+export const ProjectionSection = memo(function ProjectionSection({
+  lang,
+}: ProjectionSectionProps) {
+  const [settings, setSettings] = useState<ProjectionSettings>(() =>
+    loadProjectionSettings(),
+  );
+
+  useEffect(() => {
+    saveProjectionSettings(settings);
+  }, [settings]);
+
+  const updateNumberField = (
+    field: Exclude<keyof ProjectionSettings, 'startDate' | 'targetDate'>,
+    rawValue: string,
+    allowNegative = false,
+  ) => {
+    const normalized = rawValue.replace(',', '.');
+    const parsed = normalized === '' || normalized === '-' ? 0 : Number(normalized);
+    if (!Number.isFinite(parsed)) return;
+    const clamped = allowNegative ? parsed : Math.max(0, parsed);
+    setSettings((prev) => ({ ...prev, [field]: clamped }));
+  };
+
+  const handleResetDefaults = () => {
+    setSettings(getDefaultProjectionSettings());
+  };
+
+  const metrics = useMemo(() => {
+    const accountSizeUsd = Math.max(0, settings.accountSizeUsd);
+    const riskPct = Math.max(0, settings.riskPct);
+    const phase1TargetPct = Math.max(0, settings.phase1TargetPct);
+    const phase2TargetPct = Math.max(0, settings.phase2TargetPct);
+    const maxTotalDrawdownPct = Math.max(0, settings.maxTotalDrawdownPct);
+    const historicalMaxDdR = Math.max(0, settings.historicalMaxDdR);
+    const avgExpectancyR = settings.avgExpectancyR;
+    const executionDragR = Math.max(0, settings.executionDragR);
+    const avgTradesPerWeek = Math.max(0, settings.avgTradesPerWeek);
+
+    const oneRUsd = accountSizeUsd * (riskPct / 100);
+    const hasValidRisk = riskPct > 0;
+    const rPhase1 = hasValidRisk ? phase1TargetPct / riskPct : 0;
+    const rPhase2 = hasValidRisk ? phase2TargetPct / riskPct : 0;
+    const totalRRequired = rPhase1 + rPhase2;
+
+    const estimatedHistDdPct = historicalMaxDdR * riskPct;
+    const remainingDdBufferPct = maxTotalDrawdownPct - estimatedHistDdPct;
+    const isDdBufferDanger = remainingDdBufferPct <= 0;
+
+    const startMs = parseIsoDateUtcMs(settings.startDate);
+    const targetMs = parseIsoDateUtcMs(settings.targetDate);
+    const availableDays =
+      startMs !== null && targetMs !== null
+        ? Math.max(0, (targetMs - startMs) / 86_400_000)
+        : 0;
+    const availableWeeks = availableDays / 7;
+
+    const expectedTrades = availableWeeks * avgTradesPerWeek;
+    const expectedNetR = expectedTrades * avgExpectancyR - executionDragR;
+    const expectedNetUsd = expectedNetR * oneRUsd;
+
+    const minAvgRNeeded =
+      hasValidRisk && expectedTrades > 0
+        ? (totalRRequired + executionDragR) / expectedTrades
+        : null;
+
+    let projectedStatus: 'In Phase 1' | 'In Phase 2' | 'P1 + P2 Completed' =
+      'In Phase 1';
+    if (hasValidRisk) {
+      if (expectedNetR >= totalRRequired) {
+        projectedStatus = 'P1 + P2 Completed';
+      } else if (expectedNetR >= rPhase1) {
+        projectedStatus = 'In Phase 2';
+      } else {
+        projectedStatus = 'In Phase 1';
+      }
+    }
+
+    const weeklyGrossR = avgTradesPerWeek * avgExpectancyR;
+    let estimatedCompletionIso: string | null = null;
+    let weeksNeededTotal: number | null = null;
+
+    if (hasValidRisk && weeklyGrossR > 0) {
+      weeksNeededTotal = Math.max(
+        0,
+        (totalRRequired + executionDragR) / weeklyGrossR,
+      );
+      estimatedCompletionIso = addUtcDaysIso(
+        settings.startDate,
+        Math.ceil(weeksNeededTotal * 7),
+      );
+    }
+
+    const phase1MarkerPct =
+      totalRRequired > 0
+        ? Math.min(100, Math.max(0, (rPhase1 / totalRRequired) * 100))
+        : 50;
+    const progressFillPct =
+      totalRRequired > 0
+        ? Math.min(100, Math.max(0, (expectedNetR / totalRRequired) * 100))
+        : 0;
+    const rawCompletionPct =
+      totalRRequired > 0 ? (expectedNetR / totalRRequired) * 100 : 0;
+
+    return {
+      oneRUsd,
+      hasValidRisk,
+      rPhase1,
+      rPhase2,
+      totalRRequired,
+      estimatedHistDdPct,
+      remainingDdBufferPct,
+      isDdBufferDanger,
+      availableDays,
+      availableWeeks,
+      expectedTrades,
+      expectedNetR,
+      expectedNetUsd,
+      minAvgRNeeded,
+      projectedStatus,
+      estimatedCompletionIso,
+      weeksNeededTotal,
+      phase1MarkerPct,
+      progressFillPct,
+      rawCompletionPct,
+      surplusR: expectedNetR - totalRRequired,
+    };
+  }, [settings]);
+
+  const isUfToggleActive = Math.abs(settings.avgExpectancyR - 0.34) < 0.0001;
+  const isBaseExpectancyActive = Math.abs(settings.avgExpectancyR - 0.46) < 0.0001;
+
+  const isIt = lang === 'it';
+  const isEs = lang === 'es';
+
+  const copy = {
+    title: isIt
+      ? 'Prop Challenge Projection'
+      : isEs
+        ? 'Prop Challenge Projection'
+        : 'Prop Challenge Projection',
+    subtitle: isIt
+      ? 'Simulatore dinamico Fase 1 + Fase 2, margine di drawdown e passo atteso fino alla data target.'
+      : isEs
+        ? 'Simulador dinámico Fase 1 + Fase 2, margen de drawdown y ritmo esperado hasta la fecha objetivo.'
+        : 'Dynamic Phase 1 + Phase 2 simulator, drawdown buffer check, and pace projection by target date.',
+    reset: isIt ? 'Ripristina Default' : isEs ? 'Restablecer' : 'Reset Defaults',
+    autoSaved: isIt ? 'Salvato in locale' : isEs ? 'Guardado local' : 'Auto-saved',
+    ddWarningTitle: isIt
+      ? 'Allerta Drawdown: Buffer Esaurito (≤ 0%)'
+      : isEs
+        ? 'Alerta de Drawdown: Margen Agotado (≤ 0%)'
+        : 'Drawdown Alert: Remaining Buffer Exhausted (≤ 0%)',
+    ddWarningBody: isIt
+      ? `Il Max DD storico stimato (${metrics.estimatedHistDdPct.toFixed(2)}%) raggiunge o supera il Max Total Drawdown (${settings.maxTotalDrawdownPct.toFixed(2)}%). Riduci il rischio per trade per ripristinare un margine di sicurezza.`
+      : isEs
+        ? `El Max DD histórico estimado (${metrics.estimatedHistDdPct.toFixed(2)}%) iguala o supera el Max Total Drawdown (${settings.maxTotalDrawdownPct.toFixed(2)}%). Reduce el riesgo por operación.`
+        : `Estimated historical drawdown (${metrics.estimatedHistDdPct.toFixed(2)}%) meets or exceeds your Max Total Drawdown (${settings.maxTotalDrawdownPct.toFixed(2)}%). Lower risk per trade to restore safety margin.`,
+    inputsTitle: isIt
+      ? 'Parametri Conto & Strategia'
+      : isEs
+        ? 'Parámetros de Cuenta y Estrategia'
+        : 'Account & Strategy Parameters',
+    progressTitle: isIt
+      ? 'Progresso Atteso vs Soglie Fase 1 & P1 + P2'
+      : isEs
+        ? 'Progreso Esperado vs Umbrales Fase 1 y P1 + P2'
+        : 'Expected Net R vs Phase 1 & P1 + P2 Thresholds',
+    statusLabel: isIt
+      ? 'Stato Proiettato alla Data Target'
+      : isEs
+        ? 'Estado Proyectado en Fecha Objetivo'
+        : 'Projected Status on Target Date',
+    estCompletionLabel: isIt
+      ? 'Data Stimata Completamento (passo costante)'
+      : isEs
+        ? 'Fecha Estimada de Finalización'
+        : 'Estimated Completion Date (steady pace)',
+    unreachable: isIt
+      ? 'Non raggiungibile al passo attuale'
+      : isEs
+        ? 'Inalcanzable al ritmo actual'
+        : 'Unreachable at current pace',
+  };
+
+  const statusBadgeStyle =
+    metrics.projectedStatus === 'P1 + P2 Completed'
+      ? 'border-emerald-500/45 bg-emerald-500/15 text-emerald-300'
+      : metrics.projectedStatus === 'In Phase 2'
+        ? 'border-cyan-500/45 bg-cyan-500/15 text-cyan-300'
+        : 'border-amber-500/45 bg-amber-500/15 text-amber-300';
+
+  const expectedNetRColor =
+    metrics.expectedNetR >= metrics.totalRRequired && metrics.hasValidRisk
+      ? 'text-emerald-400'
+      : metrics.expectedNetR >= metrics.rPhase1 && metrics.hasValidRisk
+        ? 'text-cyan-400'
+        : metrics.expectedNetR < 0
+          ? 'text-rose-400'
+          : 'text-slate-100';
+
+  const ddBufferColor = metrics.isDdBufferDanger
+    ? 'text-rose-400'
+    : metrics.remainingDdBufferPct <= 1.5
+      ? 'text-amber-300'
+      : 'text-emerald-400';
+
+  return (
+    <div className="space-y-6">
+      {/* Section Header */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <div className="flex items-center gap-2">
+            <Compass className="h-5 w-5 text-cyan-400" />
+            <h1 className="text-lg font-semibold text-slate-100">{copy.title}</h1>
+            <span className="rounded border border-cyan-500/35 bg-cyan-500/10 px-2 py-0.5 font-mono text-[10px] font-semibold text-cyan-300">
+              {copy.autoSaved}
+            </span>
+          </div>
+          <p className="mt-0.5 text-xs text-slate-400">{copy.subtitle}</p>
+        </div>
+
+        <button
+          type="button"
+          onClick={handleResetDefaults}
+          className="inline-flex items-center gap-1.5 rounded-md border border-[#263042] bg-[#121721] px-3 py-1.5 text-xs font-medium text-slate-300 transition-colors hover:border-cyan-500/50 hover:text-slate-100"
+        >
+          <RotateCcw className="h-3.5 w-3.5" />
+          <span>{copy.reset}</span>
+        </button>
+      </div>
+
+      {/* Red Warning Banner if Remaining DD Buffer <= 0% */}
+      {metrics.isDdBufferDanger ? (
+        <div
+          role="alert"
+          className="flex items-start gap-3 rounded-lg border border-rose-500/50 bg-rose-500/10 px-4 py-3 text-xs text-rose-200"
+        >
+          <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
+          <div>
+            <p className="font-semibold text-rose-300">{copy.ddWarningTitle}</p>
+            <p className="mt-0.5 text-rose-200/90">{copy.ddWarningBody}</p>
+          </div>
+        </div>
+      ) : null}
+
+      {/* 4 Main KPI Cards */}
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        {/* Card 1: 1R in $ */}
+        <div className="rounded-lg border border-[#1E2634] bg-[#121721] p-4 shadow-sm">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-medium uppercase tracking-wider text-slate-400">
+              1R in $
+            </span>
+            <InfoTooltip
+              align="right"
+              text="1R ($) = Account Size × (Risk % / 100)"
+            />
+          </div>
+          <p className="mt-2 font-mono text-2xl font-bold text-cyan-300 tabular-nums">
+            {formatUsd(metrics.oneRUsd)}
+          </p>
+          <p className="mt-1.5 font-mono text-[11px] text-slate-400 tabular-nums">
+            {formatUsd(settings.accountSizeUsd)} × {settings.riskPct.toFixed(2)}%
+          </p>
+        </div>
+
+        {/* Card 2: Total R P1+P2 */}
+        <div className="rounded-lg border border-[#1E2634] bg-[#121721] p-4 shadow-sm">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-medium uppercase tracking-wider text-slate-400">
+              Total R P1+P2
+            </span>
+            <InfoTooltip
+              align="right"
+              text="Total R = (Phase 1 % / Risk %) + (Phase 2 % / Risk %)"
+            />
+          </div>
+          <p className="mt-2 font-mono text-2xl font-bold text-slate-100 tabular-nums">
+            {metrics.hasValidRisk
+              ? `${roundTo(metrics.totalRRequired, 2).toFixed(2)} R`
+              : '—'}
+          </p>
+          <p className="mt-1.5 font-mono text-[11px] text-slate-400 tabular-nums">
+            {metrics.hasValidRisk
+              ? `P1: ${metrics.rPhase1.toFixed(2)} R · P2: ${metrics.rPhase2.toFixed(2)} R`
+              : 'Risk % > 0 required'}
+          </p>
+        </div>
+
+        {/* Card 3: Expected Net R by Target Date */}
+        <div className="rounded-lg border border-[#1E2634] bg-[#121721] p-4 shadow-sm">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-medium uppercase tracking-wider text-slate-400">
+              Expected Net R by Target Date
+            </span>
+            <InfoTooltip
+              align="right"
+              text="Expected Net R = (Available Weeks × Trades/Week × Avg R) − Execution Drag R"
+            />
+          </div>
+          <p
+            className={`mt-2 font-mono text-2xl font-bold tabular-nums ${expectedNetRColor}`}
+          >
+            {formatSignedR(metrics.expectedNetR)}
+          </p>
+          <p className="mt-1.5 font-mono text-[11px] text-slate-400 tabular-nums">
+            {formatUsd(metrics.expectedNetUsd)} · {metrics.expectedTrades.toFixed(1)}{' '}
+            {isIt ? 'trade' : isEs ? 'ops' : 'trades'}
+          </p>
+        </div>
+
+        {/* Card 4: Remaining DD Buffer */}
+        <div
+          className={`rounded-lg border p-4 shadow-sm ${
+            metrics.isDdBufferDanger
+              ? 'border-rose-500/50 bg-rose-500/10'
+              : 'border-[#1E2634] bg-[#121721]'
+          }`}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-medium uppercase tracking-wider text-slate-400">
+              Remaining DD Buffer
+            </span>
+            <InfoTooltip
+              align="right"
+              text="Remaining Buffer (%) = Max Total Drawdown % − (Historical Max DD R × Risk %)"
+            />
+          </div>
+          <div className="mt-2 flex items-center gap-2">
+            <p className={`font-mono text-2xl font-bold tabular-nums ${ddBufferColor}`}>
+              {`${roundTo(metrics.remainingDdBufferPct, 2).toFixed(2)}%`}
+            </p>
+            {metrics.isDdBufferDanger ? (
+              <span className="inline-flex items-center gap-1 rounded border border-rose-500/50 bg-rose-500/20 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-rose-300">
+                <AlertTriangle className="h-3 w-3" />
+                ≤ 0%
+              </span>
+            ) : null}
+          </div>
+          <p className="mt-1.5 font-mono text-[11px] text-slate-400 tabular-nums">
+            Est. DD: {metrics.estimatedHistDdPct.toFixed(2)}% / Max{' '}
+            {settings.maxTotalDrawdownPct.toFixed(2)}%
+          </p>
+        </div>
+      </div>
+
+      {/* Single Progress Bar: Expected Net R vs Phase 1 & Combined P1 + P2 Threshold */}
+      <section className="rounded-lg border border-[#1E2634] bg-[#121721] p-5 shadow-sm">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <TrendingUp className="h-4 w-4 text-emerald-400" />
+            <h2 className="text-sm font-semibold text-slate-100">
+              {copy.progressTitle}
+            </h2>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-[11px] text-slate-400">{copy.statusLabel}:</span>
+            <span
+              className={`inline-flex items-center gap-1.5 rounded border px-2.5 py-0.5 font-mono text-xs font-semibold ${statusBadgeStyle}`}
+            >
+              {metrics.projectedStatus === 'P1 + P2 Completed' ? (
+                <CheckCircle2 className="h-3.5 w-3.5" />
+              ) : null}
+              {metrics.projectedStatus}
+            </span>
+          </div>
+        </div>
+
+        {/* Progress Bar Track */}
+        <div className="mt-5">
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] tabular-nums">
+            <span className="text-slate-400">0.00 R</span>
+            <span className="font-semibold text-cyan-300">
+              Expected: {formatSignedR(metrics.expectedNetR)} (
+              {metrics.hasValidRisk && metrics.totalRRequired > 0
+                ? `${Math.max(0, metrics.rawCompletionPct).toFixed(1)}%`
+                : '0.0%'}
+              {metrics.surplusR > 0 && metrics.hasValidRisk
+                ? ` · +${metrics.surplusR.toFixed(2)} R buffer`
+                : ''}
+              )
+            </span>
+            <span className="text-emerald-300">
+              P1 + P2: {metrics.totalRRequired.toFixed(2)} R
+            </span>
+          </div>
+
+          <div className="relative h-6 w-full overflow-hidden rounded-md border border-[#263042] bg-[#0B0E14]">
+            {/* Fill */}
+            <div
+              className={`h-full transition-all duration-300 ${
+                metrics.expectedNetR < 0
+                  ? 'bg-rose-500/70'
+                  : metrics.projectedStatus === 'P1 + P2 Completed'
+                    ? 'bg-gradient-to-r from-cyan-500 to-emerald-400'
+                    : metrics.projectedStatus === 'In Phase 2'
+                      ? 'bg-gradient-to-r from-sky-500 to-cyan-400'
+                      : 'bg-sky-500/85'
+              }`}
+              style={{ width: `${metrics.progressFillPct}%` }}
+            />
+
+            {/* Phase 1 Vertical Threshold Line */}
+            {metrics.hasValidRisk && metrics.totalRRequired > 0 ? (
+              <div
+                aria-label={`Phase 1 threshold: ${metrics.rPhase1.toFixed(2)} R`}
+                style={{ left: `${metrics.phase1MarkerPct}%` }}
+                className="absolute top-0 bottom-0 w-0.5 bg-amber-400 shadow-[0_0_8px_rgba(251,191,36,0.75)]"
+              />
+            ) : null}
+          </div>
+
+          {/* Threshold Legend Row */}
+          <div className="mt-2.5 flex flex-wrap items-center justify-between gap-3 text-[11px] text-slate-400">
+            <div className="flex flex-wrap items-center gap-4 font-mono tabular-nums">
+              <span className="inline-flex items-center gap-1.5">
+                <span className="inline-block h-2.5 w-0.5 bg-amber-400" />
+                <span>
+                  Phase 1 ({settings.phase1TargetPct}%):{' '}
+                  <strong className="text-amber-300">
+                    {metrics.rPhase1.toFixed(2)} R
+                  </strong>
+                </span>
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="inline-block h-2.5 w-2.5 rounded-xs bg-emerald-400" />
+                <span>
+                  Phase 1 + 2 ({(settings.phase1TargetPct + settings.phase2TargetPct).toFixed(1)}%):{' '}
+                  <strong className="text-emerald-300">
+                    {metrics.totalRRequired.toFixed(2)} R
+                  </strong>
+                </span>
+              </span>
+            </div>
+
+            <div className="flex items-center gap-1.5 font-mono tabular-nums">
+              <Calendar className="h-3.5 w-3.5 text-cyan-400" />
+              <span>{copy.estCompletionLabel}:</span>
+              <strong
+                className={
+                  metrics.estimatedCompletionIso ? 'text-slate-100' : 'text-rose-400'
+                }
+              >
+                {metrics.estimatedCompletionIso
+                  ? `${formatDisplayDate(metrics.estimatedCompletionIso)} (~${metrics.weeksNeededTotal?.toFixed(1)} w)`
+                  : copy.unreachable}
+              </strong>
+            </div>
+          </div>
+        </div>
+
+        {/* Secondary Calculated Metrics Strip */}
+        <div className="mt-5 grid grid-cols-2 gap-3 border-t border-[#1E2634] pt-4 sm:grid-cols-3 lg:grid-cols-6">
+          <div className="rounded-md border border-[#1E2634] bg-[#0B0E14]/70 px-3 py-2">
+            <div className="text-[10px] uppercase tracking-wider text-slate-400">
+              Phase 1 R
+            </div>
+            <div className="mt-0.5 font-mono text-sm font-semibold text-slate-100 tabular-nums">
+              {metrics.hasValidRisk ? `${metrics.rPhase1.toFixed(2)} R` : '—'}
+            </div>
+          </div>
+
+          <div className="rounded-md border border-[#1E2634] bg-[#0B0E14]/70 px-3 py-2">
+            <div className="text-[10px] uppercase tracking-wider text-slate-400">
+              Phase 2 R
+            </div>
+            <div className="mt-0.5 font-mono text-sm font-semibold text-slate-100 tabular-nums">
+              {metrics.hasValidRisk ? `${metrics.rPhase2.toFixed(2)} R` : '—'}
+            </div>
+          </div>
+
+          <div className="rounded-md border border-[#1E2634] bg-[#0B0E14]/70 px-3 py-2">
+            <div className="text-[10px] uppercase tracking-wider text-slate-400">
+              Est. Hist. DD %
+            </div>
+            <div
+              className={`mt-0.5 font-mono text-sm font-semibold tabular-nums ${
+                metrics.isDdBufferDanger ? 'text-rose-400' : 'text-slate-100'
+              }`}
+            >
+              {metrics.estimatedHistDdPct.toFixed(2)}%
+            </div>
+          </div>
+
+          <div className="rounded-md border border-[#1E2634] bg-[#0B0E14]/70 px-3 py-2">
+            <div className="text-[10px] uppercase tracking-wider text-slate-400">
+              Available Weeks
+            </div>
+            <div className="mt-0.5 font-mono text-sm font-semibold text-slate-100 tabular-nums">
+              {metrics.availableWeeks.toFixed(1)} w
+            </div>
+          </div>
+
+          <div className="rounded-md border border-[#1E2634] bg-[#0B0E14]/70 px-3 py-2">
+            <div className="text-[10px] uppercase tracking-wider text-slate-400">
+              Expected Trades
+            </div>
+            <div className="mt-0.5 font-mono text-sm font-semibold text-slate-100 tabular-nums">
+              {metrics.expectedTrades.toFixed(1)}
+            </div>
+          </div>
+
+          <div className="rounded-md border border-[#1E2634] bg-[#0B0E14]/70 px-3 py-2">
+            <div className="flex items-center gap-1 text-[10px] uppercase tracking-wider text-slate-400">
+              <span>Min Avg R Needed</span>
+              <InfoTooltip
+                align="right"
+                text="Min Avg R = (Total R P1+P2 + Execution Drag R) / Expected Trades"
+              />
+            </div>
+            <div
+              className={`mt-0.5 font-mono text-sm font-semibold tabular-nums ${
+                metrics.minAvgRNeeded === null
+                  ? 'text-slate-400'
+                  : settings.avgExpectancyR >= metrics.minAvgRNeeded
+                    ? 'text-emerald-400'
+                    : 'text-amber-300'
+              }`}
+            >
+              {metrics.minAvgRNeeded !== null
+                ? `${metrics.minAvgRNeeded.toFixed(3)} R`
+                : '—'}
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* Editable Inputs Grid */}
+      <section className="rounded-lg border border-[#1E2634] bg-[#121721] p-5 shadow-sm">
+        <h2 className="text-sm font-semibold text-slate-100">{copy.inputsTitle}</h2>
+
+        <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+          {/* Account Size USD */}
+          <label className="block space-y-1.5">
+            <span className="block text-xs font-medium text-slate-300">
+              Account Size (USD)
+            </span>
+            <input
+              type="number"
+              min={0}
+              step={1000}
+              value={settings.accountSizeUsd}
+              onChange={(e) => updateNumberField('accountSizeUsd', e.target.value)}
+              className="w-full rounded-md border border-[#263042] bg-[#0B0E14] px-3 py-2 font-mono text-xs text-slate-100 focus:border-cyan-500 focus:outline-none tabular-nums"
+            />
+          </label>
+
+          {/* Fixed Risk per Trade % with quick selector */}
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-medium text-slate-300">
+                Fixed Risk / Trade (%)
+              </span>
+              <div className="flex items-center gap-1">
+                {QUICK_RISK_PRESETS.map((preset) => {
+                  const active = Math.abs(settings.riskPct - preset) < 0.0001;
+                  return (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() =>
+                        setSettings((prev) => ({ ...prev, riskPct: preset }))
+                      }
+                      className={`rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold transition-colors ${
+                        active
+                          ? 'border-cyan-500/60 bg-cyan-500/20 text-cyan-300'
+                          : 'border-[#263042] bg-[#0B0E14] text-slate-400 hover:border-slate-500 hover:text-slate-200'
+                      }`}
+                    >
+                      {preset}%
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+            <input
+              type="number"
+              min={0.01}
+              step={0.05}
+              value={settings.riskPct}
+              onChange={(e) => updateNumberField('riskPct', e.target.value)}
+              className="w-full rounded-md border border-[#263042] bg-[#0B0E14] px-3 py-2 font-mono text-xs text-slate-100 focus:border-cyan-500 focus:outline-none tabular-nums"
+            />
+          </div>
+
+          {/* Phase 1 Target % */}
+          <label className="block space-y-1.5">
+            <span className="block text-xs font-medium text-slate-300">
+              Phase 1 Target (%)
+            </span>
+            <input
+              type="number"
+              min={0}
+              step={0.5}
+              value={settings.phase1TargetPct}
+              onChange={(e) => updateNumberField('phase1TargetPct', e.target.value)}
+              className="w-full rounded-md border border-[#263042] bg-[#0B0E14] px-3 py-2 font-mono text-xs text-slate-100 focus:border-cyan-500 focus:outline-none tabular-nums"
+            />
+          </label>
+
+          {/* Phase 2 Target % */}
+          <label className="block space-y-1.5">
+            <span className="block text-xs font-medium text-slate-300">
+              Phase 2 Target (%)
+            </span>
+            <input
+              type="number"
+              min={0}
+              step={0.5}
+              value={settings.phase2TargetPct}
+              onChange={(e) => updateNumberField('phase2TargetPct', e.target.value)}
+              className="w-full rounded-md border border-[#263042] bg-[#0B0E14] px-3 py-2 font-mono text-xs text-slate-100 focus:border-cyan-500 focus:outline-none tabular-nums"
+            />
+          </label>
+
+          {/* Max Total Drawdown % */}
+          <label className="block space-y-1.5">
+            <span className="block text-xs font-medium text-slate-300">
+              Max Total Drawdown (%)
+            </span>
+            <input
+              type="number"
+              min={0}
+              step={0.5}
+              value={settings.maxTotalDrawdownPct}
+              onChange={(e) =>
+                updateNumberField('maxTotalDrawdownPct', e.target.value)
+              }
+              className="w-full rounded-md border border-[#263042] bg-[#0B0E14] px-3 py-2 font-mono text-xs text-slate-100 focus:border-cyan-500 focus:outline-none tabular-nums"
+            />
+          </label>
+
+          {/* Historical Max DD in R */}
+          <label className="block space-y-1.5">
+            <span className="block text-xs font-medium text-slate-300">
+              Historical Max DD (R)
+            </span>
+            <input
+              type="number"
+              min={0}
+              step={0.5}
+              value={settings.historicalMaxDdR}
+              onChange={(e) => updateNumberField('historicalMaxDdR', e.target.value)}
+              className="w-full rounded-md border border-[#263042] bg-[#0B0E14] px-3 py-2 font-mono text-xs text-slate-100 focus:border-cyan-500 focus:outline-none tabular-nums"
+            />
+          </label>
+
+          {/* Backtest Expectancy Avg R + 0.34 UF toggle */}
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-medium text-slate-300">
+                Expectancy Avg R
+              </span>
+              <button
+                type="button"
+                onClick={() =>
+                  setSettings((prev) => ({
+                    ...prev,
+                    avgExpectancyR: isUfToggleActive ? 0.46 : 0.34,
+                  }))
+                }
+                className={`rounded border px-2 py-0.5 font-mono text-[10px] font-semibold transition-colors ${
+                  isUfToggleActive
+                    ? 'border-emerald-500/60 bg-emerald-500/20 text-emerald-300'
+                    : isBaseExpectancyActive
+                      ? 'border-[#263042] bg-[#0B0E14] text-slate-300 hover:border-emerald-500/40'
+                      : 'border-[#263042] bg-[#0B0E14] text-slate-400 hover:border-emerald-500/40 hover:text-emerald-300'
+                }`}
+              >
+                {isUfToggleActive ? '0.34 R (incl. UF) ✓' : '0.34 R (incl. UF)'}
+              </button>
+            </div>
+            <input
+              type="number"
+              step={0.01}
+              value={settings.avgExpectancyR}
+              onChange={(e) =>
+                updateNumberField('avgExpectancyR', e.target.value, true)
+              }
+              className="w-full rounded-md border border-[#263042] bg-[#0B0E14] px-3 py-2 font-mono text-xs text-slate-100 focus:border-cyan-500 focus:outline-none tabular-nums"
+            />
+          </div>
+
+          {/* Execution Drag / Estimated Errors R */}
+          <label className="block space-y-1.5">
+            <span className="block text-xs font-medium text-slate-300">
+              Execution Drag / Errors (R)
+            </span>
+            <input
+              type="number"
+              min={0}
+              step={0.5}
+              value={settings.executionDragR}
+              onChange={(e) => updateNumberField('executionDragR', e.target.value)}
+              className="w-full rounded-md border border-[#263042] bg-[#0B0E14] px-3 py-2 font-mono text-xs text-slate-100 focus:border-cyan-500 focus:outline-none tabular-nums"
+            />
+          </label>
+
+          {/* Average Trades per Week */}
+          <label className="block space-y-1.5">
+            <span className="block text-xs font-medium text-slate-300">
+              Avg Trades / Week
+            </span>
+            <input
+              type="number"
+              min={0}
+              step={0.1}
+              value={settings.avgTradesPerWeek}
+              onChange={(e) => updateNumberField('avgTradesPerWeek', e.target.value)}
+              className="w-full rounded-md border border-[#263042] bg-[#0B0E14] px-3 py-2 font-mono text-xs text-slate-100 focus:border-cyan-500 focus:outline-none tabular-nums"
+            />
+          </label>
+
+          {/* Start Date */}
+          <label className="block space-y-1.5">
+            <span className="block text-xs font-medium text-slate-300">
+              Start Date
+            </span>
+            <input
+              type="date"
+              value={settings.startDate}
+              onChange={(e) =>
+                setSettings((prev) => ({ ...prev, startDate: e.target.value }))
+              }
+              className="w-full rounded-md border border-[#263042] bg-[#0B0E14] px-3 py-2 font-mono text-xs text-slate-100 focus:border-cyan-500 focus:outline-none"
+            />
+          </label>
+
+          {/* Target Date */}
+          <label className="block space-y-1.5">
+            <span className="block text-xs font-medium text-slate-300">
+              Target Date
+            </span>
+            <input
+              type="date"
+              value={settings.targetDate}
+              onChange={(e) =>
+                setSettings((prev) => ({ ...prev, targetDate: e.target.value }))
+              }
+              className="w-full rounded-md border border-[#263042] bg-[#0B0E14] px-3 py-2 font-mono text-xs text-slate-100 focus:border-cyan-500 focus:outline-none"
+            />
+          </label>
+        </div>
+      </section>
+    </div>
+  );
+});

@@ -38,6 +38,7 @@ import { LastWeeksLastKeySection } from './components/LastWeeksLastKeySection';
 import { LoginScreen } from './components/LoginScreen';
 import { NewAssetModal } from './components/NewAssetModal';
 import { PeriodDiscrepancyPanel } from './components/PeriodDiscrepancyPanel';
+import { ProjectionSection } from './components/ProjectionSection';
 import { SetupFilterBar } from './components/SetupFilterBar';
 import { TradeModal } from './components/TradeModal';
 import { TradeTable } from './components/TradeTable';
@@ -196,9 +197,10 @@ export function App() {
 
   const cloudIdsRef = useRef<Set<string>>(new Set());
   const missedCloudIdsRef = useRef<Set<string>>(new Set());
+  const activeTabRef = useRef<ActiveTab>(activeTab);
   const settingsRef = useRef<CloudUserSettings>({
     language: lang,
-    activeTab,
+    activeTab: 'dashboard',
     selectedSetup,
     assetFilter,
     activePortfolioAssets,
@@ -206,9 +208,11 @@ export function App() {
   });
 
   useEffect(() => {
+    activeTabRef.current = activeTab;
     settingsRef.current = {
       language: lang,
-      activeTab,
+      activeTab:
+        activeTab === 'projection' ? settingsRef.current.activeTab : activeTab,
       selectedSetup,
       assetFilter,
       activePortfolioAssets,
@@ -247,7 +251,9 @@ export function App() {
       setOutcomeFilter('ALL');
     }
     setActiveTab(nextTab);
-    syncSettingsPatch({ activeTab: nextTab });
+    if (nextTab !== 'projection') {
+      syncSettingsPatch({ activeTab: nextTab });
+    }
   };
 
   const handleLastMistakeClick = (mistake: LastMistakeInfo) => {
@@ -500,7 +506,9 @@ export function App() {
           settingsRef.current = cloudSettings;
           setLang(cloudSettings.language);
           saveLanguagePreference(cloudSettings.language);
-          setActiveTab(cloudSettings.activeTab);
+          if (activeTabRef.current !== 'projection') {
+            setActiveTab(cloudSettings.activeTab);
+          }
           setSelectedSetup(cloudSettings.selectedSetup);
           setAssetFilter(cloudSettings.assetFilter);
           const syncedPortfolio = cloudSettings.activePortfolioAssets ?? null;
@@ -2250,6 +2258,7 @@ export function App() {
                 ['backtest', t.nav.backtest],
                 ['live', t.nav.live],
                 ['missed', t.nav.missed],
+                ['projection', t.nav.projection],
               ] as [ActiveTab, string][]
             ).map(([tabId, label]) => {
               const active = activeTab === tabId;
@@ -2342,6 +2351,7 @@ export function App() {
 
       <main className="mx-auto w-full max-w-[1440px] flex-1 space-y-6 px-4 py-6 sm:px-6">
         {/* Global Interactive Strategy + Asset Filter Bar */}
+        {activeTab !== 'projection' ? (
         <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#1E2634] pb-4">
           <div className="flex flex-wrap items-center gap-3">
             <SetupFilterBar
@@ -2644,6 +2654,7 @@ export function App() {
             ) : null}
           </div>
         </div>
+        ) : null}
 
         {/* Shared Multi-Select Active Portfolio Assets Bar across Dashboard, Backtest, and Journal Reale (Persisted in Firestore & localStorage; Trade Non Presi excluded) */}
         {(activeTab === 'dashboard' ||
@@ -4626,6 +4637,8 @@ export function App() {
             />
           </div>
         ) : null}
+
+        {activeTab === 'projection' ? <ProjectionSection lang={lang} /> : null}
       </main>
 
       {toast ? (

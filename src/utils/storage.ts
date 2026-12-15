@@ -1,6 +1,7 @@
 import {
   type Language,
   MISSED_REASONS,
+  type ProjectionSettings,
   type TradeCategory,
   type TradeRecord,
 } from '../types/trading';
@@ -10,6 +11,7 @@ import {
   normalizeSetupName,
   roundTo,
   runRowCalculationEngine,
+  todayIsoDate,
 } from './calculations';
 
 // Additive, non-destructive storage keys
@@ -20,6 +22,7 @@ export const KEYS = {
   MECCANICO_LEGACY: 'diariotrade_meccanico_v1',
   LANGUAGE: 'diariotrade_language_v1',
   ACTIVE_PORTFOLIO_ASSETS: 'diariotrade_active_portfolio_assets_v1',
+  PROJECTION_SETTINGS: 'diariotrade_projection_settings_v1',
 } as const;
 
 interface DiscoveredStorage {
@@ -420,3 +423,67 @@ export function saveActivePortfolioAssetsPreference(assets: string[] | null): vo
     // ignore
   }
 }
+
+export function getDefaultProjectionSettings(): ProjectionSettings {
+  return {
+    accountSizeUsd: 100000,
+    riskPct: 0.4,
+    phase1TargetPct: 8,
+    phase2TargetPct: 5,
+    maxTotalDrawdownPct: 8,
+    historicalMaxDdR: 16,
+    avgExpectancyR: 0.46,
+    executionDragR: 0,
+    avgTradesPerWeek: 3.5,
+    startDate: todayIsoDate(),
+    targetDate: '2027-05-15',
+  };
+}
+
+export function loadProjectionSettings(): ProjectionSettings {
+  const defaults = getDefaultProjectionSettings();
+  try {
+    const raw = localStorage.getItem(KEYS.PROJECTION_SETTINGS);
+    if (!raw) return defaults;
+    const parsed = JSON.parse(raw) as Partial<Record<keyof ProjectionSettings, unknown>>;
+    if (!parsed || typeof parsed !== 'object') return defaults;
+
+    const readNonNeg = (val: unknown, fallback: number): number => {
+      const n = Number(val);
+      return Number.isFinite(n) && n >= 0 ? n : fallback;
+    };
+    const readSigned = (val: unknown, fallback: number): number => {
+      const n = Number(val);
+      return Number.isFinite(n) ? n : fallback;
+    };
+    const readIsoDate = (val: unknown, fallback: string): string =>
+      typeof val === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(val.trim())
+        ? val.trim()
+        : fallback;
+
+    return {
+      accountSizeUsd: readNonNeg(parsed.accountSizeUsd, defaults.accountSizeUsd),
+      riskPct: readNonNeg(parsed.riskPct, defaults.riskPct),
+      phase1TargetPct: readNonNeg(parsed.phase1TargetPct, defaults.phase1TargetPct),
+      phase2TargetPct: readNonNeg(parsed.phase2TargetPct, defaults.phase2TargetPct),
+      maxTotalDrawdownPct: readNonNeg(parsed.maxTotalDrawdownPct, defaults.maxTotalDrawdownPct),
+      historicalMaxDdR: readNonNeg(parsed.historicalMaxDdR, defaults.historicalMaxDdR),
+      avgExpectancyR: readSigned(parsed.avgExpectancyR, defaults.avgExpectancyR),
+      executionDragR: readNonNeg(parsed.executionDragR, defaults.executionDragR),
+      avgTradesPerWeek: readNonNeg(parsed.avgTradesPerWeek, defaults.avgTradesPerWeek),
+      startDate: readIsoDate(parsed.startDate, defaults.startDate),
+      targetDate: readIsoDate(parsed.targetDate, defaults.targetDate),
+    };
+  } catch {
+    return defaults;
+  }
+}
+
+export function saveProjectionSettings(settings: ProjectionSettings): void {
+  try {
+    localStorage.setItem(KEYS.PROJECTION_SETTINGS, JSON.stringify(settings));
+  } catch {
+    // ignore
+  }
+}
+
