@@ -1,4 +1,14 @@
-import { memo, useEffect, useMemo, useState } from 'react';
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
   Calendar,
@@ -15,10 +25,160 @@ import {
   loadProjectionSettings,
   saveProjectionSettings,
 } from '../utils/storage';
-import { InfoTooltip } from './InfoTooltip';
 
 interface ProjectionSectionProps {
   lang: Language;
+}
+
+interface ProjectionTooltipProps {
+  text: string;
+  label: string;
+}
+
+function ProjectionTooltip({ text, label }: ProjectionTooltipProps) {
+  const [hovered, setHovered] = useState(false);
+  const [focused, setFocused] = useState(false);
+  const [clickedOpen, setClickedOpen] = useState(false);
+  const [coords, setCoords] = useState<{
+    top: number;
+    left: number;
+    placeBelow: boolean;
+  } | null>(null);
+
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const tooltipRef = useRef<HTMLDivElement | null>(null);
+  const tooltipId = useId();
+
+  const isOpen = clickedOpen || hovered || focused;
+
+  const updatePosition = useCallback(() => {
+    const triggerEl = triggerRef.current;
+    if (!triggerEl) return;
+
+    const rect = triggerEl.getBoundingClientRect();
+    const viewportW = window.innerWidth;
+    const viewportH = window.innerHeight;
+    const margin = 12;
+    const tooltipEl = tooltipRef.current;
+    const tooltipW = Math.min(260, tooltipEl?.offsetWidth ?? 260);
+    const tooltipH = tooltipEl?.offsetHeight ?? 90;
+
+    const centerX = rect.left + rect.width / 2;
+    const rawLeft = centerX - tooltipW / 2;
+    const left = Math.max(
+      margin,
+      Math.min(rawLeft, viewportW - tooltipW - margin),
+    );
+
+    const spaceAbove = rect.top - margin;
+    const spaceBelow = viewportH - rect.bottom - margin;
+    const placeBelow = spaceAbove < tooltipH + 10 && spaceBelow > spaceAbove;
+
+    const top = placeBelow ? rect.bottom + 8 : rect.top - 8;
+    setCoords({ top, left, placeBelow });
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!isOpen) {
+      setCoords(null);
+      return;
+    }
+    updatePosition();
+    const rafId = window.requestAnimationFrame(updatePosition);
+    window.addEventListener('resize', updatePosition);
+    window.addEventListener('scroll', updatePosition, true);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      window.removeEventListener('resize', updatePosition);
+      window.removeEventListener('scroll', updatePosition, true);
+    };
+  }, [isOpen, updatePosition]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+
+    const handlePointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (!target) return;
+      if (triggerRef.current?.contains(target)) return;
+      if (tooltipRef.current?.contains(target)) return;
+      setClickedOpen(false);
+      setHovered(false);
+      setFocused(false);
+    };
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setClickedOpen(false);
+        setHovered(false);
+        setFocused(false);
+        triggerRef.current?.blur();
+      }
+    };
+
+    document.addEventListener('pointerdown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [isOpen]);
+
+  return (
+    <>
+      <button
+        ref={triggerRef}
+        type="button"
+        aria-label={`Info: ${label}`}
+        aria-expanded={isOpen}
+        aria-describedby={isOpen ? tooltipId : undefined}
+        onMouseEnter={() => setHovered(true)}
+        onMouseLeave={() => setHovered(false)}
+        onFocus={() => setFocused(true)}
+        onBlur={() => setFocused(false)}
+        onClick={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          if (clickedOpen) {
+            setClickedOpen(false);
+            setHovered(false);
+            setFocused(false);
+            e.currentTarget.blur();
+          } else {
+            setClickedOpen(true);
+          }
+        }}
+        className={`inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full border font-sans text-[10px] leading-none font-bold transition-colors focus:outline-none ${
+          isOpen
+            ? 'border-cyan-400/80 bg-cyan-500/20 text-cyan-300'
+            : 'border-emerald-500/35 bg-[#0B0E14] text-slate-300 hover:border-cyan-400/70 hover:text-cyan-300 focus-visible:border-cyan-400/70 focus-visible:text-cyan-300'
+        }`}
+      >
+        ?
+      </button>
+
+      {isOpen && typeof document !== 'undefined'
+        ? createPortal(
+            <div
+              ref={tooltipRef}
+              id={tooltipId}
+              role="tooltip"
+              style={{
+                position: 'fixed',
+                top: coords ? `${coords.top}px` : '-9999px',
+                left: coords ? `${coords.left}px` : '-9999px',
+                transform: coords?.placeBelow ? 'none' : 'translateY(-100%)',
+                zIndex: 9999,
+              }}
+              className="pointer-events-auto w-max max-w-[260px] rounded-md border border-cyan-400/45 bg-[#090D14]/98 px-3 py-2 font-sans text-[11px] leading-relaxed font-normal normal-case tracking-normal text-white shadow-2xl backdrop-blur-sm"
+            >
+              {text}
+            </div>,
+            document.body,
+          )
+        : null}
+    </>
+  );
 }
 
 const QUICK_RISK_PRESETS = [0.3, 0.4, 0.5] as const;
@@ -78,6 +238,7 @@ export const ProjectionSection = memo(function ProjectionSection({
   const [settings, setSettings] = useState<ProjectionSettings>(() =>
     loadProjectionSettings(),
   );
+  const baseId = useId();
 
   useEffect(() => {
     saveProjectionSettings(settings);
@@ -207,11 +368,7 @@ export const ProjectionSection = memo(function ProjectionSection({
   const isEs = lang === 'es';
 
   const copy = {
-    title: isIt
-      ? 'Prop Challenge Projection'
-      : isEs
-        ? 'Prop Challenge Projection'
-        : 'Prop Challenge Projection',
+    title: 'Prop Challenge Projection',
     subtitle: isIt
       ? 'Simulatore dinamico Fase 1 + Fase 2, margine di drawdown e passo atteso fino alla data target.'
       : isEs
@@ -325,9 +482,9 @@ export const ProjectionSection = memo(function ProjectionSection({
             <span className="text-[11px] font-medium uppercase tracking-wider text-slate-400">
               1R in $
             </span>
-            <InfoTooltip
-              align="right"
-              text="1R ($) = Account Size × (Risk % / 100)"
+            <ProjectionTooltip
+              label="1R IN $"
+              text="È l'importo in dollari che rischi su uno stop loss pieno. Si calcola moltiplicando il capitale del conto per la percentuale di rischio fisso per trade."
             />
           </div>
           <p className="mt-2 font-mono text-2xl font-bold text-cyan-300 tabular-nums">
@@ -344,9 +501,9 @@ export const ProjectionSection = memo(function ProjectionSection({
             <span className="text-[11px] font-medium uppercase tracking-wider text-slate-400">
               Total R P1+P2
             </span>
-            <InfoTooltip
-              align="right"
-              text="Total R = (Phase 1 % / Risk %) + (Phase 2 % / Risk %)"
+            <ProjectionTooltip
+              label="TOTAL R P1+P2"
+              text="È il guadagno netto totale espresso in R necessario per superare sia la Fase 1 sia la Fase 2 sommate insieme."
             />
           </div>
           <p className="mt-2 font-mono text-2xl font-bold text-slate-100 tabular-nums">
@@ -367,9 +524,9 @@ export const ProjectionSection = memo(function ProjectionSection({
             <span className="text-[11px] font-medium uppercase tracking-wider text-slate-400">
               Expected Net R by Target Date
             </span>
-            <InfoTooltip
-              align="right"
-              text="Expected Net R = (Available Weeks × Trades/Week × Avg R) − Execution Drag R"
+            <ProjectionTooltip
+              label="EXPECTED NET R BY TARGET DATE"
+              text="È il profitto netto stimato in R tra la data di inizio e la data obiettivo, moltiplicando i trade attesi per la tua media Avg R e sottraendo gli eventuali R persi per errori."
             />
           </div>
           <p
@@ -395,9 +552,9 @@ export const ProjectionSection = memo(function ProjectionSection({
             <span className="text-[11px] font-medium uppercase tracking-wider text-slate-400">
               Remaining DD Buffer
             </span>
-            <InfoTooltip
-              align="right"
-              text="Remaining Buffer (%) = Max Total Drawdown % − (Historical Max DD R × Risk %)"
+            <ProjectionTooltip
+              label="REMAINING DD BUFFER"
+              text="È il margine di sicurezza che ti resta tra il drawdown storico stimato (Max DD in R moltiplicato per il rischio %) e il drawdown massimo consentito dalla prop firm."
             />
           </div>
           <div className="mt-2 flex items-center gap-2">
@@ -527,8 +684,12 @@ export const ProjectionSection = memo(function ProjectionSection({
         {/* Secondary Calculated Metrics Strip */}
         <div className="mt-5 grid grid-cols-2 gap-3 border-t border-[#1E2634] pt-4 sm:grid-cols-3 lg:grid-cols-6">
           <div className="rounded-md border border-[#1E2634] bg-[#0B0E14]/70 px-3 py-2">
-            <div className="text-[10px] uppercase tracking-wider text-slate-400">
-              Phase 1 R
+            <div className="flex items-center justify-between gap-1.5 text-[10px] uppercase tracking-wider text-slate-400">
+              <span>Phase 1 R</span>
+              <ProjectionTooltip
+                label="PHASE 1 R"
+                text="Quanti R netti devi accumulare per raggiungere il target percentuale della Fase 1."
+              />
             </div>
             <div className="mt-0.5 font-mono text-sm font-semibold text-slate-100 tabular-nums">
               {metrics.hasValidRisk ? `${metrics.rPhase1.toFixed(2)} R` : '—'}
@@ -536,8 +697,12 @@ export const ProjectionSection = memo(function ProjectionSection({
           </div>
 
           <div className="rounded-md border border-[#1E2634] bg-[#0B0E14]/70 px-3 py-2">
-            <div className="text-[10px] uppercase tracking-wider text-slate-400">
-              Phase 2 R
+            <div className="flex items-center justify-between gap-1.5 text-[10px] uppercase tracking-wider text-slate-400">
+              <span>Phase 2 R</span>
+              <ProjectionTooltip
+                label="PHASE 2 R"
+                text="Quanti R netti devi accumulare per raggiungere il target percentuale della Fase 2."
+              />
             </div>
             <div className="mt-0.5 font-mono text-sm font-semibold text-slate-100 tabular-nums">
               {metrics.hasValidRisk ? `${metrics.rPhase2.toFixed(2)} R` : '—'}
@@ -545,8 +710,12 @@ export const ProjectionSection = memo(function ProjectionSection({
           </div>
 
           <div className="rounded-md border border-[#1E2634] bg-[#0B0E14]/70 px-3 py-2">
-            <div className="text-[10px] uppercase tracking-wider text-slate-400">
-              Est. Hist. DD %
+            <div className="flex items-center justify-between gap-1.5 text-[10px] uppercase tracking-wider text-slate-400">
+              <span>Est. Hist. DD %</span>
+              <ProjectionTooltip
+                label="EST. HIST. DD %"
+                text="Quanto peserebbe in percentuale sul conto il tuo peggior drawdown storico in R con il rischio fisso attuale."
+              />
             </div>
             <div
               className={`mt-0.5 font-mono text-sm font-semibold tabular-nums ${
@@ -558,8 +727,12 @@ export const ProjectionSection = memo(function ProjectionSection({
           </div>
 
           <div className="rounded-md border border-[#1E2634] bg-[#0B0E14]/70 px-3 py-2">
-            <div className="text-[10px] uppercase tracking-wider text-slate-400">
-              Available Weeks
+            <div className="flex items-center justify-between gap-1.5 text-[10px] uppercase tracking-wider text-slate-400">
+              <span>Available Weeks</span>
+              <ProjectionTooltip
+                label="AVAILABLE WEEKS"
+                text="Numero di settimane di calendario comprese tra la data di inizio e la data obiettivo."
+              />
             </div>
             <div className="mt-0.5 font-mono text-sm font-semibold text-slate-100 tabular-nums">
               {metrics.availableWeeks.toFixed(1)} w
@@ -567,8 +740,12 @@ export const ProjectionSection = memo(function ProjectionSection({
           </div>
 
           <div className="rounded-md border border-[#1E2634] bg-[#0B0E14]/70 px-3 py-2">
-            <div className="text-[10px] uppercase tracking-wider text-slate-400">
-              Expected Trades
+            <div className="flex items-center justify-between gap-1.5 text-[10px] uppercase tracking-wider text-slate-400">
+              <span>Expected Trades</span>
+              <ProjectionTooltip
+                label="EXPECTED TRADES"
+                text="Numero totale di operazioni stimate nel periodo, calcolato moltiplicando le settimane disponibili per la media di trade a settimana."
+              />
             </div>
             <div className="mt-0.5 font-mono text-sm font-semibold text-slate-100 tabular-nums">
               {metrics.expectedTrades.toFixed(1)}
@@ -576,11 +753,11 @@ export const ProjectionSection = memo(function ProjectionSection({
           </div>
 
           <div className="rounded-md border border-[#1E2634] bg-[#0B0E14]/70 px-3 py-2">
-            <div className="flex items-center gap-1 text-[10px] uppercase tracking-wider text-slate-400">
+            <div className="flex items-center justify-between gap-1.5 text-[10px] uppercase tracking-wider text-slate-400">
               <span>Min Avg R Needed</span>
-              <InfoTooltip
-                align="right"
-                text="Min Avg R = (Total R P1+P2 + Execution Drag R) / Expected Trades"
+              <ProjectionTooltip
+                label="MIN AVG R NEEDED"
+                text="Media minima in R per trade che devi mantenere nel periodo per chiudere Fase 1 e Fase 2 entro la data obiettivo, inclusi gli errori stimati."
               />
             </div>
             <div
@@ -606,11 +783,21 @@ export const ProjectionSection = memo(function ProjectionSection({
 
         <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
           {/* Account Size USD */}
-          <label className="block space-y-1.5">
-            <span className="block text-xs font-medium text-slate-300">
-              Account Size (USD)
-            </span>
+          <div className="space-y-1.5">
+            <div className="flex items-center gap-1.5">
+              <label
+                htmlFor={`${baseId}-account-size`}
+                className="text-xs font-medium text-slate-300"
+              >
+                Account Size (USD)
+              </label>
+              <ProjectionTooltip
+                label="Account Size (USD)"
+                text="Capitale nominale del conto in dollari (es. 100000 per una challenge da 100K)."
+              />
+            </div>
             <input
+              id={`${baseId}-account-size`}
               type="number"
               min={0}
               step={1000}
@@ -618,14 +805,23 @@ export const ProjectionSection = memo(function ProjectionSection({
               onChange={(e) => updateNumberField('accountSizeUsd', e.target.value)}
               className="w-full rounded-md border border-[#263042] bg-[#0B0E14] px-3 py-2 font-mono text-xs text-slate-100 focus:border-cyan-500 focus:outline-none tabular-nums"
             />
-          </label>
+          </div>
 
           {/* Fixed Risk per Trade % with quick selector */}
           <div className="space-y-1.5">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-medium text-slate-300">
-                Fixed Risk / Trade (%)
-              </span>
+              <div className="flex items-center gap-1.5">
+                <label
+                  htmlFor={`${baseId}-risk-pct`}
+                  className="text-xs font-medium text-slate-300"
+                >
+                  Fixed Risk / Trade (%)
+                </label>
+                <ProjectionTooltip
+                  label="Fixed Risk / Trade (%)"
+                  text="Percentuale fissa del conto rischiata su ogni singolo stop loss pieno. I tasti rapidi permettono di confrontare subito 0.3%, 0.4% e 0.5%."
+                />
+              </div>
               <div className="flex items-center gap-1">
                 {QUICK_RISK_PRESETS.map((preset) => {
                   const active = Math.abs(settings.riskPct - preset) < 0.0001;
@@ -649,6 +845,7 @@ export const ProjectionSection = memo(function ProjectionSection({
               </div>
             </div>
             <input
+              id={`${baseId}-risk-pct`}
               type="number"
               min={0.01}
               step={0.05}
@@ -659,11 +856,21 @@ export const ProjectionSection = memo(function ProjectionSection({
           </div>
 
           {/* Phase 1 Target % */}
-          <label className="block space-y-1.5">
-            <span className="block text-xs font-medium text-slate-300">
-              Phase 1 Target (%)
-            </span>
+          <div className="space-y-1.5">
+            <div className="flex items-center gap-1.5">
+              <label
+                htmlFor={`${baseId}-p1-target`}
+                className="text-xs font-medium text-slate-300"
+              >
+                Phase 1 Target (%)
+              </label>
+              <ProjectionTooltip
+                label="Phase 1 Target (%)"
+                text="Obiettivo di profitto percentuale richiesto per superare la Fase 1 della challenge."
+              />
+            </div>
             <input
+              id={`${baseId}-p1-target`}
               type="number"
               min={0}
               step={0.5}
@@ -671,14 +878,24 @@ export const ProjectionSection = memo(function ProjectionSection({
               onChange={(e) => updateNumberField('phase1TargetPct', e.target.value)}
               className="w-full rounded-md border border-[#263042] bg-[#0B0E14] px-3 py-2 font-mono text-xs text-slate-100 focus:border-cyan-500 focus:outline-none tabular-nums"
             />
-          </label>
+          </div>
 
           {/* Phase 2 Target % */}
-          <label className="block space-y-1.5">
-            <span className="block text-xs font-medium text-slate-300">
-              Phase 2 Target (%)
-            </span>
+          <div className="space-y-1.5">
+            <div className="flex items-center gap-1.5">
+              <label
+                htmlFor={`${baseId}-p2-target`}
+                className="text-xs font-medium text-slate-300"
+              >
+                Phase 2 Target (%)
+              </label>
+              <ProjectionTooltip
+                label="Phase 2 Target (%)"
+                text="Obiettivo di profitto percentuale richiesto per superare la Fase 2 della challenge."
+              />
+            </div>
             <input
+              id={`${baseId}-p2-target`}
               type="number"
               min={0}
               step={0.5}
@@ -686,14 +903,24 @@ export const ProjectionSection = memo(function ProjectionSection({
               onChange={(e) => updateNumberField('phase2TargetPct', e.target.value)}
               className="w-full rounded-md border border-[#263042] bg-[#0B0E14] px-3 py-2 font-mono text-xs text-slate-100 focus:border-cyan-500 focus:outline-none tabular-nums"
             />
-          </label>
+          </div>
 
           {/* Max Total Drawdown % */}
-          <label className="block space-y-1.5">
-            <span className="block text-xs font-medium text-slate-300">
-              Max Total Drawdown (%)
-            </span>
+          <div className="space-y-1.5">
+            <div className="flex items-center gap-1.5">
+              <label
+                htmlFor={`${baseId}-max-dd-pct`}
+                className="text-xs font-medium text-slate-300"
+              >
+                Max Total Drawdown (%)
+              </label>
+              <ProjectionTooltip
+                label="Max Total Drawdown (%)"
+                text="Perdita massima totale consentita dalle regole del conto prima della violazione."
+              />
+            </div>
             <input
+              id={`${baseId}-max-dd-pct`}
               type="number"
               min={0}
               step={0.5}
@@ -703,14 +930,24 @@ export const ProjectionSection = memo(function ProjectionSection({
               }
               className="w-full rounded-md border border-[#263042] bg-[#0B0E14] px-3 py-2 font-mono text-xs text-slate-100 focus:border-cyan-500 focus:outline-none tabular-nums"
             />
-          </label>
+          </div>
 
           {/* Historical Max DD in R */}
-          <label className="block space-y-1.5">
-            <span className="block text-xs font-medium text-slate-300">
-              Historical Max DD (R)
-            </span>
+          <div className="space-y-1.5">
+            <div className="flex items-center gap-1.5">
+              <label
+                htmlFor={`${baseId}-hist-dd-r`}
+                className="text-xs font-medium text-slate-300"
+              >
+                Historical Max DD (R)
+              </label>
+              <ProjectionTooltip
+                label="Historical Max DD (R)"
+                text="Peggior drawdown storico registrato nel tuo backtest o diario reale, espresso in unità R."
+              />
+            </div>
             <input
+              id={`${baseId}-hist-dd-r`}
               type="number"
               min={0}
               step={0.5}
@@ -718,14 +955,23 @@ export const ProjectionSection = memo(function ProjectionSection({
               onChange={(e) => updateNumberField('historicalMaxDdR', e.target.value)}
               className="w-full rounded-md border border-[#263042] bg-[#0B0E14] px-3 py-2 font-mono text-xs text-slate-100 focus:border-cyan-500 focus:outline-none tabular-nums"
             />
-          </label>
+          </div>
 
           {/* Backtest Expectancy Avg R + 0.34 UF toggle */}
           <div className="space-y-1.5">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-medium text-slate-300">
-                Expectancy Avg R
-              </span>
+              <div className="flex items-center gap-1.5">
+                <label
+                  htmlFor={`${baseId}-expectancy-r`}
+                  className="text-xs font-medium text-slate-300"
+                >
+                  Expectancy Avg R
+                </label>
+                <ProjectionTooltip
+                  label="Expectancy Avg R"
+                  text="Guadagno medio atteso per singola operazione espresso in R. Il tasto rapido imposta 0.34 R includendo anche i trade UF."
+                />
+              </div>
               <button
                 type="button"
                 onClick={() =>
@@ -746,6 +992,7 @@ export const ProjectionSection = memo(function ProjectionSection({
               </button>
             </div>
             <input
+              id={`${baseId}-expectancy-r`}
               type="number"
               step={0.01}
               value={settings.avgExpectancyR}
@@ -757,11 +1004,21 @@ export const ProjectionSection = memo(function ProjectionSection({
           </div>
 
           {/* Execution Drag / Estimated Errors R */}
-          <label className="block space-y-1.5">
-            <span className="block text-xs font-medium text-slate-300">
-              Execution Drag / Errors (R)
-            </span>
+          <div className="space-y-1.5">
+            <div className="flex items-center gap-1.5">
+              <label
+                htmlFor={`${baseId}-execution-drag`}
+                className="text-xs font-medium text-slate-300"
+              >
+                Execution Drag / Errors (R)
+              </label>
+              <ProjectionTooltip
+                label="Execution Drag / Errors (R)"
+                text="Totale degli R che prevedi di perdere nel periodo per errori di esecuzione, distrazioni o pause lavoro."
+              />
+            </div>
             <input
+              id={`${baseId}-execution-drag`}
               type="number"
               min={0}
               step={0.5}
@@ -769,14 +1026,24 @@ export const ProjectionSection = memo(function ProjectionSection({
               onChange={(e) => updateNumberField('executionDragR', e.target.value)}
               className="w-full rounded-md border border-[#263042] bg-[#0B0E14] px-3 py-2 font-mono text-xs text-slate-100 focus:border-cyan-500 focus:outline-none tabular-nums"
             />
-          </label>
+          </div>
 
           {/* Average Trades per Week */}
-          <label className="block space-y-1.5">
-            <span className="block text-xs font-medium text-slate-300">
-              Avg Trades / Week
-            </span>
+          <div className="space-y-1.5">
+            <div className="flex items-center gap-1.5">
+              <label
+                htmlFor={`${baseId}-trades-week`}
+                className="text-xs font-medium text-slate-300"
+              >
+                Avg Trades / Week
+              </label>
+              <ProjectionTooltip
+                label="Avg Trades / Week"
+                text="Numero medio di operazioni che apri in una settimana normale."
+              />
+            </div>
             <input
+              id={`${baseId}-trades-week`}
               type="number"
               min={0}
               step={0.1}
@@ -784,14 +1051,24 @@ export const ProjectionSection = memo(function ProjectionSection({
               onChange={(e) => updateNumberField('avgTradesPerWeek', e.target.value)}
               className="w-full rounded-md border border-[#263042] bg-[#0B0E14] px-3 py-2 font-mono text-xs text-slate-100 focus:border-cyan-500 focus:outline-none tabular-nums"
             />
-          </label>
+          </div>
 
           {/* Start Date */}
-          <label className="block space-y-1.5">
-            <span className="block text-xs font-medium text-slate-300">
-              Start Date
-            </span>
+          <div className="space-y-1.5">
+            <div className="flex items-center gap-1.5">
+              <label
+                htmlFor={`${baseId}-start-date`}
+                className="text-xs font-medium text-slate-300"
+              >
+                Start Date
+              </label>
+              <ProjectionTooltip
+                label="Start Date"
+                text="Data da cui parte il calcolo della proiezione."
+              />
+            </div>
             <input
+              id={`${baseId}-start-date`}
               type="date"
               value={settings.startDate}
               onChange={(e) =>
@@ -799,14 +1076,24 @@ export const ProjectionSection = memo(function ProjectionSection({
               }
               className="w-full rounded-md border border-[#263042] bg-[#0B0E14] px-3 py-2 font-mono text-xs text-slate-100 focus:border-cyan-500 focus:outline-none"
             />
-          </label>
+          </div>
 
           {/* Target Date */}
-          <label className="block space-y-1.5">
-            <span className="block text-xs font-medium text-slate-300">
-              Target Date
-            </span>
+          <div className="space-y-1.5">
+            <div className="flex items-center gap-1.5">
+              <label
+                htmlFor={`${baseId}-target-date`}
+                className="text-xs font-medium text-slate-300"
+              >
+                Target Date
+              </label>
+              <ProjectionTooltip
+                label="Target Date"
+                text="Data entro cui vuoi stimare l'avanzamento (es. prima di un periodo di maggior carico di lavoro)."
+              />
+            </div>
             <input
+              id={`${baseId}-target-date`}
               type="date"
               value={settings.targetDate}
               onChange={(e) =>
@@ -814,7 +1101,7 @@ export const ProjectionSection = memo(function ProjectionSection({
               }
               className="w-full rounded-md border border-[#263042] bg-[#0B0E14] px-3 py-2 font-mono text-xs text-slate-100 focus:border-cyan-500 focus:outline-none"
             />
-          </label>
+          </div>
         </div>
       </section>
     </div>
