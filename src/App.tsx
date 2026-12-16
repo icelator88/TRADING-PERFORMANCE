@@ -17,6 +17,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
+import { AccountSelector } from './components/AccountSelector';
 import { AiDisciplineCoachCard } from './components/AiDisciplineCoachCard';
 import { AkinatorCard } from './components/AkinatorCard';
 import { ConfirmModal } from './components/ConfirmModal';
@@ -46,19 +47,27 @@ import { WeekdayBreakdownCard } from './components/WeekdayBreakdownCard';
 import { auth, signOutFirebase } from './firebase';
 import { TRANSLATIONS } from './i18n/translations';
 import {
+  type AccountId,
   type ActiveTab,
+  DEFAULT_ACTIVE_ACCOUNT_ID,
   type GoogleSheetSource,
   type Language,
   MISSED_REASONS,
+  normalizeExistingAccountId,
+  normalizeSelectedAccountId,
   type PnlDistributionMode,
+  PROP_100K_START_DATE,
+  type SelectedAccountId,
   type TradeCategory,
   type TradeRecord,
+  TRADING_ACCOUNTS,
 } from './types/trading';
 import {
   calculateAkinatorBacktestScan,
   calculateLastWeeksAndLastKey,
   calculateMissedStats,
   calculatePerformanceStats,
+  evaluateLiveOutperformanceMap,
   formatDisplayDate,
   formatPct,
   formatR,
@@ -113,12 +122,17 @@ import {
 import {
   loadActivePortfolioAssetsPreference,
   loadLanguagePreference,
+  loadSelectedAccountIdPreference,
   saveActivePortfolioAssetsPreference,
   saveLanguagePreference,
+  saveSelectedAccountIdPreference,
 } from './utils/storage';
 
 export function App() {
   const [lang, setLang] = useState<Language>(() => loadLanguagePreference());
+  const [selectedAccountId, setSelectedAccountId] = useState<SelectedAccountId>(
+    () => loadSelectedAccountIdPreference(),
+  );
   const [activeTab, setActiveTab] = useState<ActiveTab>('dashboard');
   const [selectedSetup, setSelectedSetup] = useState<string>('ALL');
   const [assetFilter, setAssetFilter] = useState<string>('ALL');
@@ -173,6 +187,9 @@ export function App() {
 
   const [deleteTarget, setDeleteTarget] = useState<TradeRecord | null>(null);
   const [deletingSingle, setDeletingSingle] = useState(false);
+  const [accountUpdatingId, setAccountUpdatingId] = useState<string | null>(null);
+  const [move100kTargetCategory, setMove100kTargetCategory] = useState<'live' | 'missed' | null>(null);
+  const [moving100kBusy, setMoving100kBusy] = useState(false);
   const [resetSectionTarget, setResetSectionTarget] = useState<TradeCategory | null>(null);
   const [resetConfirmStep, setResetConfirmStep] = useState<1 | 2>(1);
   const [resettingSection, setResettingSection] = useState(false);
@@ -203,6 +220,7 @@ export function App() {
     activeTab: 'dashboard',
     selectedSetup,
     assetFilter,
+    selectedAccountId,
     activePortfolioAssets,
     customAssets,
   });
@@ -215,10 +233,11 @@ export function App() {
         activeTab === 'projection' ? settingsRef.current.activeTab : activeTab,
       selectedSetup,
       assetFilter,
+      selectedAccountId,
       activePortfolioAssets,
       customAssets,
     };
-  }, [lang, activeTab, selectedSetup, assetFilter, activePortfolioAssets, customAssets]);
+  }, [lang, activeTab, selectedSetup, assetFilter, selectedAccountId, activePortfolioAssets, customAssets]);
 
   if (fatalError) {
     throw fatalError;
@@ -243,6 +262,14 @@ export function App() {
     setLang(nextLang);
     saveLanguagePreference(nextLang);
     syncSettingsPatch({ language: nextLang });
+  };
+
+  const handleSelectedAccountChange = (nextAccountId: SelectedAccountId) => {
+    const normalized = normalizeSelectedAccountId(nextAccountId);
+    setSelectedAccountId(normalized);
+    setFocusedMistakeFilter(null);
+    saveSelectedAccountIdPreference(normalized);
+    syncSettingsPatch({ selectedAccountId: normalized });
   };
 
   const handleTabChange = (nextTab: ActiveTab) => {
@@ -511,6 +538,11 @@ export function App() {
           }
           setSelectedSetup(cloudSettings.selectedSetup);
           setAssetFilter(cloudSettings.assetFilter);
+          if (cloudSettings.selectedAccountId) {
+            const normalizedAcc = normalizeSelectedAccountId(cloudSettings.selectedAccountId);
+            setSelectedAccountId(normalizedAcc);
+            saveSelectedAccountIdPreference(normalizedAcc);
+          }
           const syncedPortfolio = cloudSettings.activePortfolioAssets ?? null;
           setActivePortfolioAssets(syncedPortfolio);
           saveActivePortfolioAssetsPreference(syncedPortfolio);
@@ -594,11 +626,54 @@ export function App() {
     return ['S1', 'SSA', 'MUT', 'SBIL DOMINANCE REALE', 'SBIL INTRADOMINANCE'];
   }, []);
 
+  const accountScopedLiveTrades = useMemo(() => {
+    const validLive = liveTrades.filter((tr) => tr.category === 'live');
+    if (selectedAccountId === 'all') return validLive;
+    return validLive.filter(
+      (tr) => normalizeExistingAccountId(tr.accountId) === selectedAccountId,
+    );
+  }, [liveTrades, selectedAccountId]);
+
+  const accountScopedMissedTrades = useMemo(() => {
+    const validMissed = missedTrades.filter((tr) => tr.category === 'missed');
+    if (selectedAccountId === 'all') return validMissed;
+    return validMissed.filter(
+      (tr) => normalizeExistingAccountId(tr.accountId) === selectedAccountId,
+    );
+  }, [missedTrades, selectedAccountId]);
+
+  const liveTradesEligibleFor100kMove = useMemo(
+    () =>
+      liveTrades.filter(
+        (tr) =>
+          tr.category === 'live' &&
+          tr.date >= PROP_100K_START_DATE &&
+          normalizeExistingAccountId(tr.accountId) !== 'prop-100k-phase1',
+      ),
+    [liveTrades],
+  );
+
+  const missedTradesEligibleFor100kMove = useMemo(
+    () =>
+      missedTrades.filter(
+        (tr) =>
+          tr.category === 'missed' &&
+          tr.date >= PROP_100K_START_DATE &&
+          normalizeExistingAccountId(tr.accountId) !== 'prop-100k-phase1',
+      ),
+    [missedTrades],
+  );
+
+  const liveOutperformanceMap = useMemo(
+    () => evaluateLiveOutperformanceMap(liveTrades, backtestTrades),
+    [liveTrades, backtestTrades],
+  );
+
   const availableAssets = useMemo(() => {
     const sourcePool =
       activeTab === 'missed'
-        ? missedTrades
-        : [...backtestTrades, ...liveTrades];
+        ? accountScopedMissedTrades
+        : [...backtestTrades, ...accountScopedLiveTrades];
     return Array.from(
       new Set([
         ...sourcePool.map((tr) => tr.asset.trim().toUpperCase()).filter(Boolean),
@@ -608,7 +683,7 @@ export function App() {
           .filter(Boolean),
       ]),
     ).sort();
-  }, [activeTab, backtestTrades, liveTrades, missedTrades, customAssets, googleSheets]);
+  }, [activeTab, backtestTrades, accountScopedLiveTrades, accountScopedMissedTrades, customAssets, googleSheets]);
 
   const filterBySetupAndAsset = (list: TradeRecord[]) => {
     return list.filter((tr) => {
@@ -632,16 +707,12 @@ export function App() {
     [backtestTrades, selectedSetup, assetFilter],
   );
   const filteredLive = useMemo(
-    () =>
-      filterBySetupAndAsset(liveTrades).filter((tr) => tr.category === 'live'),
-    [liveTrades, selectedSetup, assetFilter],
+    () => filterBySetupAndAsset(accountScopedLiveTrades),
+    [accountScopedLiveTrades, selectedSetup, assetFilter],
   );
   const filteredMissed = useMemo(
-    () =>
-      filterBySetupAndAsset(missedTrades).filter(
-        (tr) => tr.category === 'missed',
-      ),
-    [missedTrades, selectedSetup, assetFilter],
+    () => filterBySetupAndAsset(accountScopedMissedTrades),
+    [accountScopedMissedTrades, selectedSetup, assetFilter],
   );
 
   // Trade Non Presi is 100% standalone and never reads from Journal Reale or Backtest
@@ -783,11 +854,40 @@ export function App() {
   const isLastSyncedFilterActive =
     showLastSyncedOnly && lastSyncedTrades.length > 0;
 
-  // Earliest live trade date per asset in Journal Reale (YYYY-MM-DD) for aligned Dashboard comparison
+  const prop100kCutoffDate = useMemo(() => {
+    if (selectedAccountId !== 'prop-100k-phase1') {
+      return PROP_100K_START_DATE;
+    }
+    const validDates = accountScopedLiveTrades
+      .map((tr) => tr.date)
+      .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d));
+    if (validDates.length === 0) {
+      return PROP_100K_START_DATE;
+    }
+    const earliest = validDates.reduce((min, d) => (d < min ? d : min), validDates[0]);
+    return earliest > PROP_100K_START_DATE ? earliest : PROP_100K_START_DATE;
+  }, [accountScopedLiveTrades, selectedAccountId]);
+
+  // Account-aware live start date per asset (YYYY-MM-DD) for aligned Dashboard comparison
   const liveStartDateByAsset = useMemo(() => {
     const earliestByAsset = new Map<string, string>();
-    liveTrades.forEach((tr) => {
-      if (tr.category !== 'live') return;
+    if (selectedAccountId === 'prop-100k-phase1') {
+      backtestPortfolioAssets.forEach((asset) => {
+        const assetKey = asset.trim().toUpperCase();
+        if (assetKey) earliestByAsset.set(assetKey, prop100kCutoffDate);
+      });
+      if (assetFilter !== 'ALL') {
+        const filterKey = assetFilter.trim().toUpperCase();
+        if (filterKey) earliestByAsset.set(filterKey, prop100kCutoffDate);
+      }
+      accountScopedLiveTrades.forEach((tr) => {
+        const assetKey = tr.asset.trim().toUpperCase();
+        if (assetKey) earliestByAsset.set(assetKey, prop100kCutoffDate);
+      });
+      return earliestByAsset;
+    }
+
+    accountScopedLiveTrades.forEach((tr) => {
       const assetKey = tr.asset.trim().toUpperCase();
       if (!assetKey || !/^\d{4}-\d{2}-\d{2}$/.test(tr.date)) return;
       const currentEarliest = earliestByAsset.get(assetKey);
@@ -796,10 +896,19 @@ export function App() {
       }
     });
     return earliestByAsset;
-  }, [liveTrades]);
+  }, [
+    selectedAccountId,
+    prop100kCutoffDate,
+    backtestPortfolioAssets,
+    assetFilter,
+    accountScopedLiveTrades,
+  ]);
 
   // Earliest visible live trade date (YYYY-MM-DD) among active portfolio assets for shared EquityChart timeline & header badge
   const liveStartDate = useMemo(() => {
+    if (selectedAccountId === 'prop-100k-phase1') {
+      return prop100kCutoffDate;
+    }
     const validFilteredDates = dashboardPortfolioLive
       .map((tr) => tr.date)
       .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d));
@@ -810,18 +919,29 @@ export function App() {
       );
     }
     return null;
-  }, [dashboardPortfolioLive]);
+  }, [selectedAccountId, prop100kCutoffDate, dashboardPortfolioLive]);
 
   const isLiveAligned = dashboardRangeMode === 'live_period';
 
   const dashboardBacktestTrades = useMemo(() => {
     if (!isLiveAligned) return dashboardPortfolioBacktest;
+    if (selectedAccountId === 'prop-100k-phase1') {
+      return dashboardPortfolioBacktest.filter(
+        (tr) => /^\d{4}-\d{2}-\d{2}$/.test(tr.date) && tr.date >= prop100kCutoffDate,
+      );
+    }
     return dashboardPortfolioBacktest.filter((tr) => {
       const assetKey = tr.asset.trim().toUpperCase();
       const assetLiveStart = liveStartDateByAsset.get(assetKey);
       return assetLiveStart !== undefined && tr.date >= assetLiveStart;
     });
-  }, [dashboardPortfolioBacktest, isLiveAligned, liveStartDateByAsset]);
+  }, [
+    dashboardPortfolioBacktest,
+    isLiveAligned,
+    selectedAccountId,
+    prop100kCutoffDate,
+    liveStartDateByAsset,
+  ]);
 
   const visibleDashboardBacktestTrades = useMemo(() => {
     if (isLastSyncedFilterActive) {
@@ -855,6 +975,9 @@ export function App() {
         return false;
       }
       if (isLiveAligned) {
+        if (selectedAccountId === 'prop-100k-phase1') {
+          return /^\d{4}-\d{2}-\d{2}$/.test(tr.date) && tr.date >= prop100kCutoffDate;
+        }
         const assetLiveStart = liveStartDateByAsset.get(assetKey);
         if (assetLiveStart === undefined || tr.date < assetLiveStart) {
           return false;
@@ -870,20 +993,28 @@ export function App() {
     portfolioFilterMode,
     activePortfolioAssetSet,
     isLiveAligned,
+    selectedAccountId,
+    prop100kCutoffDate,
     liveStartDateByAsset,
   ]);
 
   const visibleDashboardLiveTrades = useMemo(() => {
     if (isLastSyncedFilterActive) {
-      return liveTrades.filter(
-        (tr) => tr.category === 'live' && lastSyncedIdSet.has(tr.id),
+      return accountScopedLiveTrades.filter((tr) => lastSyncedIdSet.has(tr.id));
+    }
+    if (isLiveAligned && selectedAccountId === 'prop-100k-phase1') {
+      return dashboardPortfolioLive.filter(
+        (tr) => /^\d{4}-\d{2}-\d{2}$/.test(tr.date) && tr.date >= prop100kCutoffDate,
       );
     }
     return dashboardPortfolioLive;
   }, [
     isLastSyncedFilterActive,
-    liveTrades,
+    accountScopedLiveTrades,
     lastSyncedIdSet,
+    isLiveAligned,
+    selectedAccountId,
+    prop100kCutoffDate,
     dashboardPortfolioLive,
   ]);
 
@@ -909,8 +1040,7 @@ export function App() {
   );
 
   const activePortfolioLiveTradesForLastWeeks = useMemo(() => {
-    return liveTrades.filter((tr) => {
-      if (tr.category !== 'live') return false;
+    return accountScopedLiveTrades.filter((tr) => {
       if (isPausaLavoroTrade(tr)) return false;
       if (selectedSetup !== 'ALL') {
         const targetLower = selectedSetup.trim().toLowerCase();
@@ -923,7 +1053,7 @@ export function App() {
       }
       return true;
     });
-  }, [liveTrades, selectedSetup, portfolioFilterMode, activePortfolioAssetSet]);
+  }, [accountScopedLiveTrades, selectedSetup, portfolioFilterMode, activePortfolioAssetSet]);
 
   const dashboardLastWeeksAndLastKey = useMemo(
     () =>
@@ -955,6 +1085,11 @@ export function App() {
         (tr) => tr.category === 'backtest' && lastSyncedIdSet.has(tr.id),
       );
     }
+    if (selectedAccountId === 'prop-100k-phase1') {
+      return dashboardPortfolioBacktest.filter(
+        (tr) => /^\d{4}-\d{2}-\d{2}$/.test(tr.date) && tr.date >= prop100kCutoffDate,
+      );
+    }
     if (liveStartDateByAsset.size === 0) return [];
     return dashboardPortfolioBacktest.filter((tr) => {
       const assetKey = tr.asset.trim().toUpperCase();
@@ -965,6 +1100,8 @@ export function App() {
     isLastSyncedFilterActive,
     backtestTrades,
     lastSyncedIdSet,
+    selectedAccountId,
+    prop100kCutoffDate,
     dashboardPortfolioBacktest,
     liveStartDateByAsset,
   ]);
@@ -975,11 +1112,14 @@ export function App() {
   );
 
   const effectiveLiveComparisonStartDate = useMemo(() => {
+    if (selectedAccountId === 'prop-100k-phase1') {
+      return prop100kCutoffDate;
+    }
     if (assetFilter !== 'ALL') {
       return liveStartDateByAsset.get(assetFilter.trim().toUpperCase()) ?? liveStartDate;
     }
     return liveStartDate;
-  }, [assetFilter, liveStartDateByAsset, liveStartDate]);
+  }, [selectedAccountId, prop100kCutoffDate, assetFilter, liveStartDateByAsset, liveStartDate]);
 
   const visibleDashboardCombinedTrades = useMemo(
     () => [...visibleDashboardBacktestTrades, ...visibleDashboardLiveTradesForStats],
@@ -988,8 +1128,11 @@ export function App() {
 
   const liveAlignedMissedTrades = useMemo(() => {
     if (isLastSyncedFilterActive) {
-      return missedTrades.filter(
-        (tr) => tr.category === 'missed' && lastSyncedIdSet.has(tr.id),
+      return accountScopedMissedTrades.filter((tr) => lastSyncedIdSet.has(tr.id));
+    }
+    if (selectedAccountId === 'prop-100k-phase1') {
+      return dashboardPortfolioMissed.filter(
+        (tr) => /^\d{4}-\d{2}-\d{2}$/.test(tr.date) && tr.date >= prop100kCutoffDate,
       );
     }
     if (!effectiveLiveComparisonStartDate) return [];
@@ -1001,8 +1144,10 @@ export function App() {
     });
   }, [
     isLastSyncedFilterActive,
-    missedTrades,
+    accountScopedMissedTrades,
     lastSyncedIdSet,
+    selectedAccountId,
+    prop100kCutoffDate,
     effectiveLiveComparisonStartDate,
     dashboardPortfolioMissed,
     liveStartDateByAsset,
@@ -1294,6 +1439,110 @@ export function App() {
     showToast(`${saved.asset} (${saved.setup}) — ${formatR(saved.netR)}`);
   };
 
+  const handleQuickChangeTradeAccount = async (
+    trade: TradeRecord,
+    nextAccountId: AccountId,
+  ) => {
+    if (!firebaseUser) {
+      showToast(
+        lang === 'en'
+          ? 'You must be signed in to update Firebase.'
+          : 'Devi essere autenticato per aggiornare Firebase.',
+      );
+      return;
+    }
+    const updatedTrade: TradeRecord = {
+      ...trade,
+      accountId: nextAccountId,
+    };
+    setAccountUpdatingId(trade.id);
+    try {
+      if (trade.category === 'missed') {
+        const isExisting = missedCloudIdsRef.current.has(trade.id);
+        await upsertMissedTradeInFirestore(firebaseUser.uid, updatedTrade, isExisting);
+        missedCloudIdsRef.current.add(trade.id);
+        setMissedTrades((prev) =>
+          prev.map((x) => (x.id === trade.id ? updatedTrade : x)),
+        );
+      } else {
+        const isExisting = cloudIdsRef.current.has(trade.id);
+        await upsertTradeInFirestore(firebaseUser.uid, updatedTrade, isExisting);
+        cloudIdsRef.current.add(trade.id);
+        setLiveTrades((prev) =>
+          prev.map((x) => (x.id === trade.id ? updatedTrade : x)),
+        );
+      }
+      const accLabel =
+        TRADING_ACCOUNTS.find((a) => a.id === nextAccountId)?.label ?? nextAccountId;
+      showToast(`${trade.asset} (${formatDisplayDate(trade.date)}) → ${accLabel}`);
+    } catch (err) {
+      setFatalError(err instanceof Error ? err : new Error(String(err)));
+    } finally {
+      setAccountUpdatingId(null);
+    }
+  };
+
+  const handleConfirmMovePostCutoffTo100k = async () => {
+    if (!move100kTargetCategory || moving100kBusy || !firebaseUser) return;
+    const targetList =
+      move100kTargetCategory === 'missed'
+        ? missedTradesEligibleFor100kMove
+        : liveTradesEligibleFor100kMove;
+    if (targetList.length === 0) {
+      setMove100kTargetCategory(null);
+      return;
+    }
+
+    setMoving100kBusy(true);
+    try {
+      const updatedRecords = targetList.map((tr) => ({
+        ...tr,
+        accountId: DEFAULT_ACTIVE_ACCOUNT_ID,
+      }));
+      const updatedById = new Map(updatedRecords.map((tr) => [tr.id, tr]));
+
+      if (move100kTargetCategory === 'missed') {
+        const toUpdate = updatedRecords.filter((tr) =>
+          missedCloudIdsRef.current.has(tr.id),
+        );
+        const toCreate = updatedRecords.filter(
+          (tr) => !missedCloudIdsRef.current.has(tr.id),
+        );
+        if (toUpdate.length > 0) {
+          await batchUpdateMissedTradesInFirestore(firebaseUser.uid, toUpdate);
+        }
+        if (toCreate.length > 0) {
+          await batchCreateMissedTradesInFirestore(firebaseUser.uid, toCreate);
+          toCreate.forEach((tr) => missedCloudIdsRef.current.add(tr.id));
+        }
+        setMissedTrades((prev) => prev.map((tr) => updatedById.get(tr.id) ?? tr));
+      } else {
+        const toUpdate = updatedRecords.filter((tr) => cloudIdsRef.current.has(tr.id));
+        const toCreate = updatedRecords.filter((tr) => !cloudIdsRef.current.has(tr.id));
+        if (toUpdate.length > 0) {
+          await batchUpdateTradesInFirestore(firebaseUser.uid, toUpdate);
+        }
+        if (toCreate.length > 0) {
+          await batchCreateTradesInFirestore(firebaseUser.uid, toCreate);
+          toCreate.forEach((tr) => cloudIdsRef.current.add(tr.id));
+        }
+        setLiveTrades((prev) => prev.map((tr) => updatedById.get(tr.id) ?? tr));
+      }
+
+      const count = updatedRecords.length;
+      setMove100kTargetCategory(null);
+      showToast(
+        lang === 'en'
+          ? `${count} trade${count === 1 ? '' : 's'} (>= 16/12/2026) moved to 100k - Phase 1.`
+          : `${count} trade (>= 16/12/2026) spostati su 100k - Phase 1.`,
+      );
+    } catch (err) {
+      setFatalError(err instanceof Error ? err : new Error(String(err)));
+    } finally {
+      setMoving100kBusy(false);
+    }
+  };
+
   const handleConfirmDelete = async () => {
     if (!deleteTarget || deletingSingle || !firebaseUser) return;
     const targetToDelete = deleteTarget;
@@ -1343,6 +1592,9 @@ export function App() {
         return {
           ...t,
           category: 'missed' as const,
+          accountId: t.accountId
+            ? normalizeExistingAccountId(t.accountId)
+            : DEFAULT_ACTIVE_ACCOUNT_ID,
           isMissed: true,
         };
       }
@@ -1350,6 +1602,7 @@ export function App() {
         return {
           ...t,
           category: 'backtest' as const,
+          accountId: undefined,
           isMissed: false,
           missedReason: undefined,
         };
@@ -1357,6 +1610,9 @@ export function App() {
       return {
         ...t,
         category: 'live' as const,
+        accountId: t.accountId
+          ? normalizeExistingAccountId(t.accountId)
+          : DEFAULT_ACTIVE_ACCOUNT_ID,
         isMissed: false,
         missedReason: undefined,
       };
@@ -1955,7 +2211,11 @@ export function App() {
         const seen = new Set<string>();
         const unique: TradeRecord[] = [];
         catTrades.forEach((tr) => {
-          const sig = buildTradeCoreDuplicateKey(tr);
+          const baseSig = buildTradeCoreDuplicateKey(tr);
+          const sig =
+            cat === 'live' || cat === 'missed'
+              ? `${baseSig}|${normalizeExistingAccountId(tr.accountId)}`
+              : baseSig;
           if (seen.has(sig)) {
             if (cat === 'missed') {
               missedDuplicateIds.push(tr.id);
@@ -2043,24 +2303,34 @@ export function App() {
             ? liveTrades
             : missedTrades;
 
-      const matchesAssetFilter = (tr: TradeRecord) =>
-        isAllAssets || tr.asset.trim().toUpperCase() === targetAsset;
+      const matchesResetScope = (tr: TradeRecord) => {
+        if (!isAllAssets && tr.asset.trim().toUpperCase() !== targetAsset) {
+          return false;
+        }
+        if (
+          (targetCategory === 'live' || targetCategory === 'missed') &&
+          selectedAccountId !== 'all'
+        ) {
+          return normalizeExistingAccountId(tr.accountId) === selectedAccountId;
+        }
+        return true;
+      };
 
       const idsSet = new Set<string>(
-        localSectionTrades.filter(matchesAssetFilter).map((tr) => tr.id),
+        localSectionTrades.filter(matchesResetScope).map((tr) => tr.id),
       );
 
       if (targetCategory === 'missed') {
         const dbMissed = await fetchUserMissedTradesFromFirestore(firebaseUser.uid);
         dbMissed.forEach((tr) => {
-          if (matchesAssetFilter(tr)) {
+          if (matchesResetScope(tr)) {
             idsSet.add(tr.id);
           }
         });
       } else {
         const dbTrades = await fetchUserTradesFromFirestore(firebaseUser.uid);
         dbTrades.forEach((tr) => {
-          if (tr.category === targetCategory && matchesAssetFilter(tr)) {
+          if (tr.category === targetCategory && matchesResetScope(tr)) {
             idsSet.add(tr.id);
           }
         });
@@ -2383,6 +2653,12 @@ export function App() {
                 </option>
               ))}
             </select>
+
+            <AccountSelector
+              selectedAccountId={selectedAccountId}
+              onChange={handleSelectedAccountChange}
+              lang={lang}
+            />
 
             <button
               type="button"
@@ -3114,7 +3390,7 @@ export function App() {
                   </p>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2.5">
                   <div
                     role="group"
                     aria-label="Periodo confronto Dashboard"
@@ -3991,6 +4267,14 @@ export function App() {
               pnlMode={dashboardPnlMode}
               selectedPeriod={effectiveSelectedPnlPeriod}
               periodLabel={effectiveSelectedPnlPeriodLabel}
+              defaultAccountId={
+                selectedAccountId === 'prop-25k-fundednext-archived'
+                  ? 'prop-25k-fundednext-archived'
+                  : DEFAULT_ACTIVE_ACCOUNT_ID
+              }
+              forceCutoffDate={
+                selectedAccountId === 'prop-100k-phase1' ? prop100kCutoffDate : null
+              }
               liveStartDateByAsset={liveStartDateByAsset}
               backtestTrades={liveAlignedBacktestTrades}
               liveTrades={visibleDashboardLiveTrades}
@@ -4249,13 +4533,26 @@ export function App() {
         {/* TAB 3: LIVE JOURNALING (Strictly Executed Trades — Excludes Missed Trades) */}
         {activeTab === 'live' ? (
           <div className="space-y-6">
-            <div>
-              <h1 className="text-lg font-semibold text-slate-100">
-                {t.journal.liveHeading}
-              </h1>
-              <p className="mt-0.5 text-xs text-slate-400">
-                {t.journal.liveSubtitle}
-              </p>
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h1 className="text-lg font-semibold text-slate-100">
+                  {t.journal.liveHeading}
+                </h1>
+                <p className="mt-0.5 text-xs text-slate-400">
+                  {t.journal.liveSubtitle}
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={liveTradesEligibleFor100kMove.length === 0 || moving100kBusy}
+                onClick={() => setMove100kTargetCategory('live')}
+                className="inline-flex items-center gap-2 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-1.5 text-xs font-semibold text-emerald-200 transition-colors hover:border-emerald-400 hover:bg-emerald-500/20 disabled:cursor-not-allowed disabled:opacity-45 whitespace-nowrap"
+              >
+                <span>Move &gt;= 16/12/2026 trades to 100k - Phase 1</span>
+                <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 font-mono text-[10px] text-emerald-100">
+                  {liveTradesEligibleFor100kMove.length}
+                </span>
+              </button>
             </div>
 
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
@@ -4435,6 +4732,9 @@ export function App() {
               t={t}
               emptyMessage={t.journal.emptyLive}
               showProgressiveR={assetFilter !== 'ALL'}
+              showAccountBadge={selectedAccountId === 'all'}
+              outperformanceMap={liveOutperformanceMap}
+              accountUpdatingId={accountUpdatingId}
               highlightedTradeIds={
                 focusedMistakeFilter?.category === 'live'
                   ? focusedMistakeFilter.tradeIds
@@ -4448,6 +4748,7 @@ export function App() {
               onAddFirst={handleAddFirstLive}
               onEdit={handleEditTrade}
               onDelete={handleDeleteTrade}
+              onAccountChange={handleQuickChangeTradeAccount}
             />
           </div>
         ) : null}
@@ -4455,13 +4756,26 @@ export function App() {
         {/* TAB 4: TRADE NON PRESI / MISSED TRADES (100% Standalone Log) */}
         {activeTab === 'missed' ? (
           <div className="space-y-6">
-            <div>
-              <h1 className="text-lg font-semibold text-slate-100">
-                {t.journal.missedHeading}
-              </h1>
-              <p className="mt-0.5 text-xs text-slate-400">
-                {t.journal.missedSubtitle}
-              </p>
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h1 className="text-lg font-semibold text-slate-100">
+                  {t.journal.missedHeading}
+                </h1>
+                <p className="mt-0.5 text-xs text-slate-400">
+                  {t.journal.missedSubtitle}
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={missedTradesEligibleFor100kMove.length === 0 || moving100kBusy}
+                onClick={() => setMove100kTargetCategory('missed')}
+                className="inline-flex items-center gap-2 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-1.5 text-xs font-semibold text-emerald-200 transition-colors hover:border-emerald-400 hover:bg-emerald-500/20 disabled:cursor-not-allowed disabled:opacity-45 whitespace-nowrap"
+              >
+                <span>Move &gt;= 16/12/2026 trades to 100k - Phase 1</span>
+                <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 font-mono text-[10px] text-emerald-100">
+                  {missedTradesEligibleFor100kMove.length}
+                </span>
+              </button>
             </div>
 
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -4630,6 +4944,8 @@ export function App() {
               t={t}
               emptyMessage={t.journal.emptyMissed}
               showProgressiveR={assetFilter !== 'ALL'}
+              showAccountBadge={selectedAccountId === 'all'}
+              accountUpdatingId={accountUpdatingId}
               highlightedTradeIds={
                 focusedMistakeFilter?.category === 'missed'
                   ? focusedMistakeFilter.tradeIds
@@ -4643,6 +4959,7 @@ export function App() {
               onAddFirst={handleAddFirstMissed}
               onEdit={handleEditTrade}
               onDelete={handleDeleteTrade}
+              onAccountChange={handleQuickChangeTradeAccount}
             />
           </div>
         ) : null}
@@ -4665,6 +4982,7 @@ export function App() {
       <TradeModal
         isOpen={tradeModalOpen}
         initialCategory={tradeModalCategory}
+        defaultAccountId={DEFAULT_ACTIVE_ACCOUNT_ID}
         editingTrade={editingTrade}
         customSetups={customSetups}
         knownAssets={availableAssets}
@@ -4679,6 +4997,7 @@ export function App() {
       <ImportModal
         isOpen={importModalOpen}
         targetCategory={importCategory}
+        defaultAccountId={DEFAULT_ACTIVE_ACCOUNT_ID}
         existingTrades={
           importCategory === 'backtest'
             ? backtestTrades
@@ -4772,8 +5091,14 @@ export function App() {
             resetSectionTarget === 'backtest'
               ? backtestTrades
               : resetSectionTarget === 'live'
-                ? liveTrades
-                : missedTrades;
+                ? accountScopedLiveTrades
+                : accountScopedMissedTrades;
+          const accountNote =
+            (resetSectionTarget === 'live' || resetSectionTarget === 'missed') &&
+            selectedAccountId !== 'all'
+              ? ` (${TRADING_ACCOUNTS.find((a) => a.id === selectedAccountId)?.label ?? selectedAccountId})`
+              : '';
+          const scopedSectionName = `${sectionName}${accountNote}`;
           const count = isAllAssets
             ? sectionList.length
             : sectionList.filter(
@@ -4782,31 +5107,31 @@ export function App() {
 
           if (!isAllAssets) {
             if (lang === 'en') {
-              return `Are you sure you want to permanently delete all ${count} trades for "${targetAsset}" in "${sectionName}" from Firebase? Trades for other assets and other sections will NOT be modified.`;
+              return `Are you sure you want to permanently delete all ${count} trades for "${targetAsset}" in "${scopedSectionName}" from Firebase? Trades for other assets and other sections will NOT be modified.`;
             }
             if (lang === 'es') {
-              return `¿Seguro que quieres eliminar permanentemente las ${count} operaciones de "${targetAsset}" en "${sectionName}" de Firebase? Los demás activos y secciones NO se modificarán.`;
+              return `¿Seguro que quieres eliminar permanentemente las ${count} operaciones de "${targetAsset}" en "${scopedSectionName}" de Firebase? Los demás activos y secciones NO se modificarán.`;
             }
-            return `Vuoi eliminare definitivamente tutti i ${count} trade di "${targetAsset}" nella sezione "${sectionName}" da Firebase? Gli altri asset e le altre sezioni non verranno modificati.`;
+            return `Vuoi eliminare definitivamente tutti i ${count} trade di "${targetAsset}" nella sezione "${scopedSectionName}" da Firebase? Gli altri asset e le altre sezioni non verranno modificati.`;
           }
 
           if (resetConfirmStep === 1) {
             if (lang === 'en') {
-              return `Warning (1 of 2): ALL assets is selected. You are about to permanently delete ${count} trades in "${sectionName}" from Firebase. Other sections will NOT be modified. Continue to final confirmation?`;
+              return `Warning (1 of 2): ALL assets is selected. You are about to permanently delete ${count} trades in "${scopedSectionName}" from Firebase. Other sections will NOT be modified. Continue to final confirmation?`;
             }
             if (lang === 'es') {
-              return `Atención (1 de 2): TODOS los activos está seleccionado. Estás a punto de eliminar permanentemente ${count} operaciones de "${sectionName}" de Firebase. Las demás secciones NO se modificarán. ¿Continuar a la confirmación final?`;
+              return `Atención (1 de 2): TODOS los activos está seleccionado. Estás a punto de eliminar permanentemente ${count} operaciones de "${scopedSectionName}" de Firebase. Las demás secciones NO se modificarán. ¿Continuar a la confirmación final?`;
             }
-            return `Attenzione (Conferma 1 di 2): è selezionato "Tutti gli Asset". Stai per eliminare definitivamente ${count} trade dalla sezione "${sectionName}" da Firebase. Le altre sezioni non verranno modificate. Vuoi procedere alla conferma finale?`;
+            return `Attenzione (Conferma 1 di 2): è selezionato "Tutti gli Asset". Stai per eliminare definitivamente ${count} trade dalla sezione "${scopedSectionName}" da Firebase. Le altre sezioni non verranno modificate. Vuoi procedere alla conferma finale?`;
           }
 
           if (lang === 'en') {
-            return `Final Confirmation (2 of 2): Confirm permanent deletion of all ${count} trades in "${sectionName}" across ALL assets? This action cannot be undone.`;
+            return `Final Confirmation (2 of 2): Confirm permanent deletion of all ${count} trades in "${scopedSectionName}" across ALL assets? This action cannot be undone.`;
           }
           if (lang === 'es') {
-            return `Confirmación Final (2 de 2): ¿confirmas la eliminación permanente de las ${count} operaciones en "${sectionName}" de TODOS los activos? Esta acción no se puede deshacer.`;
+            return `Confirmación Final (2 de 2): ¿confirmas la eliminación permanente de las ${count} operaciones en "${scopedSectionName}" de TODOS los activos? Esta acción no se puede deshacer.`;
           }
-          return `Conferma Finale (2 di 2): confermi l'eliminazione definitiva di tutti i ${count} trade nella sezione "${sectionName}" (Tutti gli Asset)? Questa operazione è irreversibile.`;
+          return `Conferma Finale (2 di 2): confermi l'eliminazione definitiva di tutti i ${count} trade nella sezione "${scopedSectionName}" (Tutti gli Asset)? Questa operazione è irreversibile.`;
         })()}
         confirmLabel={(() => {
           if (resettingSection) {
@@ -4845,6 +5170,37 @@ export function App() {
           }
           void handleConfirmResetSection();
         }}
+      />
+
+      <ConfirmModal
+        isOpen={move100kTargetCategory !== null}
+        title="Move >= 16/12/2026 trades to 100k - Phase 1"
+        message={(() => {
+          const list =
+            move100kTargetCategory === 'missed'
+              ? missedTradesEligibleFor100kMove
+              : liveTradesEligibleFor100kMove;
+          const sectionLabel =
+            move100kTargetCategory === 'missed' ? 'Trade Non Presi' : 'Journal Reale';
+          return lang === 'en'
+            ? `Reassign ${list.length} trade${list.length === 1 ? '' : 's'} dated on or after 16/12/2026 in "${sectionLabel}" from Prop 25k FundedNext (Archived) to "100k - Phase 1"?`
+            : `Vuoi riassegnare ${list.length} trade con data >= 16/12/2026 in "${sectionLabel}" da Prop 25k FundedNext (Archived) a "100k - Phase 1"?`;
+        })()}
+        confirmLabel={
+          moving100kBusy
+            ? lang === 'en'
+              ? 'Moving...'
+              : 'Spostamento...'
+            : lang === 'en'
+              ? 'Move to 100k - Phase 1'
+              : 'Sposta su 100k - Phase 1'
+        }
+        isBusy={moving100kBusy}
+        t={t}
+        onCancel={() => {
+          if (!moving100kBusy) setMove100kTargetCategory(null);
+        }}
+        onConfirm={() => void handleConfirmMovePostCutoffTo100k()}
       />
 
       <GeminiModal

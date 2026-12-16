@@ -2,11 +2,14 @@ import { type DragEvent, useEffect, useMemo, useState } from 'react';
 import { Upload } from 'lucide-react';
 import type { TranslationSet } from '../i18n/translations';
 import {
+  type AccountId,
   COMPACT_SETUPS,
+  DEFAULT_ACTIVE_ACCOUNT_ID,
   type MappingField,
   type ParsedSheetData,
   type TradeCategory,
   type TradeRecord,
+  TRADING_ACCOUNTS,
 } from '../types/trading';
 import {
   autoDetectColumnMapping,
@@ -20,6 +23,7 @@ import {
 interface ImportModalProps {
   isOpen: boolean;
   targetCategory: TradeCategory;
+  defaultAccountId?: AccountId;
   existingTrades: TradeRecord[];
   t: TranslationSet;
   onClose: () => void;
@@ -43,6 +47,10 @@ const MAPPING_OPTIONS: { value: MappingField; label: string }[] = [
   { value: 'outcome', label: 'ESITO' },
   { value: 'netR', label: 'R' },
   { value: 'rrMax', label: 'RR MAX' },
+  { value: 'accountId', label: 'Conto (Account ID)' },
+  { value: 'targetRR', label: 'Target RR' },
+  { value: 'outperformanceDeltaR', label: 'Delta Sovraperformance R' },
+  { value: 'executionClassification', label: 'Classificazione Esecuzione' },
   { value: 'missedReason', label: 'Motivo Mancato' },
   { value: 'notes', label: 'NOTE' },
   { value: 'tradingViewUrl', label: 'LINK' },
@@ -51,6 +59,7 @@ const MAPPING_OPTIONS: { value: MappingField; label: string }[] = [
 export function ImportModal({
   isOpen,
   targetCategory,
+  defaultAccountId = DEFAULT_ACTIVE_ACCOUNT_ID,
   existingTrades,
   t,
   onClose,
@@ -61,9 +70,15 @@ export function ImportModal({
   const [mapping, setMapping] = useState<Record<string, MappingField>>({});
   const [setupOverride, setSetupOverride] = useState<string>('AUTO');
   const [importAsset, setImportAsset] = useState<string>('CHF/JPY');
+  const [importAccountId, setImportAccountId] = useState<AccountId>(defaultAccountId);
   const [error, setError] = useState<string>('');
   const [loading, setLoading] = useState(false);
   const [importingToCloud, setImportingToCloud] = useState(false);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    setImportAccountId(defaultAccountId);
+  }, [isOpen, defaultAccountId]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -101,13 +116,16 @@ export function ImportModal({
         targetCategory,
         setupOverride,
         importAsset,
-        { tableIndexOffset: tableOffset },
+        {
+          tableIndexOffset: tableOffset,
+          defaultAccountId: importAccountId,
+        },
       );
       tableOffset += Math.max(1, sheet.blockCounts.length);
       result.push(...sheetTrades);
     });
     return result;
-  }, [isOpen, sheets, selectedSheetIdx, activeSheet, mapping, targetCategory, setupOverride, importAsset]);
+  }, [isOpen, sheets, selectedSheetIdx, activeSheet, mapping, targetCategory, setupOverride, importAsset, importAccountId]);
 
   const {
     addedTrades: dedupedNewTrades,
@@ -311,6 +329,26 @@ export function ImportModal({
                   </select>
                 </div>
               </div>
+
+              {targetCategory !== 'backtest' ? (
+                <div className="max-w-sm">
+                  <label className="mb-1.5 block font-medium text-slate-300">
+                    Conto di destinazione (Account ID)
+                  </label>
+                  <select
+                    aria-label="Conto di destinazione"
+                    value={importAccountId}
+                    onChange={(e) => setImportAccountId(e.target.value as AccountId)}
+                    className="w-full rounded-md border border-[#263042] bg-[#0B0E14] px-3 py-2 font-mono text-slate-100"
+                  >
+                    {TRADING_ACCOUNTS.map((acc) => (
+                      <option key={acc.id} value={acc.id}>
+                        {acc.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              ) : null}
 
               {activeSheet.isExcelSheet ? (
                 <div className="rounded-md border border-emerald-500/35 bg-emerald-500/10 px-4 py-3 text-emerald-100">

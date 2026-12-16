@@ -1,12 +1,16 @@
 import { type FormEvent, useEffect, useState } from 'react';
 import type { TranslationSet } from '../i18n/translations';
 import {
+  type AccountId,
   type BiasType,
   COMPACT_SETUPS,
+  DEFAULT_ACTIVE_ACCOUNT_ID,
   MISSED_REASONS,
+  normalizeExistingAccountId,
   type OutcomeType,
   type TradeCategory,
   type TradeRecord,
+  TRADING_ACCOUNTS,
 } from '../types/trading';
 import {
   formatPct,
@@ -20,6 +24,7 @@ import {
 interface TradeModalProps {
   isOpen: boolean;
   initialCategory: TradeCategory;
+  defaultAccountId?: AccountId;
   editingTrade: TradeRecord | null;
   customSetups: string[];
   knownAssets?: string[];
@@ -44,6 +49,7 @@ const DEFAULT_MODAL_ASSETS = [
 export function TradeModal({
   isOpen,
   initialCategory,
+  defaultAccountId = DEFAULT_ACTIVE_ACCOUNT_ID,
   editingTrade,
   customSetups,
   knownAssets = [],
@@ -52,6 +58,7 @@ export function TradeModal({
   onSave,
 }: TradeModalProps) {
   const [category, setCategory] = useState<TradeCategory>(initialCategory);
+  const [accountId, setAccountId] = useState<AccountId>(defaultAccountId);
   const [date, setDate] = useState(todayIsoDate());
   const [asset, setAsset] = useState('EUR/USD');
   const [setup, setSetup] = useState<string>(COMPACT_SETUPS[0]);
@@ -73,6 +80,11 @@ export function TradeModal({
     if (!isOpen) return;
     if (editingTrade) {
       setCategory(editingTrade.category);
+      setAccountId(
+        editingTrade.category === 'backtest'
+          ? defaultAccountId
+          : normalizeExistingAccountId(editingTrade.accountId),
+      );
       setDate(editingTrade.date);
       setAsset(editingTrade.asset);
       setSetup(normalizeSetupName(editingTrade.setup || editingTrade.strategy));
@@ -89,6 +101,7 @@ export function TradeModal({
       setTradingViewUrl(editingTrade.tradingViewUrl || '');
     } else {
       setCategory(initialCategory);
+      setAccountId(defaultAccountId);
       setDate(todayIsoDate());
       setAsset('EUR/USD');
       setSetup(COMPACT_SETUPS[0]);
@@ -106,7 +119,7 @@ export function TradeModal({
     }
     setSaving(false);
     setSaveError('');
-  }, [isOpen, editingTrade, initialCategory]);
+  }, [isOpen, editingTrade, initialCategory, defaultAccountId]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -128,6 +141,7 @@ export function TradeModal({
   const previewRecord = runRowCalculationEngine({
     id: editingTrade?.id || 'preview',
     category,
+    accountId: category === 'backtest' ? undefined : accountId,
     date,
     asset: asset.trim().toUpperCase() || 'EUR/USD',
     setup: canonicalSetup,
@@ -137,10 +151,13 @@ export function TradeModal({
     entryPrice: entryPrice ? Number(entryPrice) : null,
     slPrice: slPrice ? Number(slPrice) : null,
     tpPrice: tpPrice ? Number(tpPrice) : null,
+    targetRR: editingTrade?.targetRR ?? null,
     outcome,
     netR: Number(netR) || 0,
     rrMax: rrMax ? Number(rrMax) : null,
     netReturnPct: 0,
+    executionClassification: editingTrade?.executionClassification,
+    outperformanceDeltaR: editingTrade?.outperformanceDeltaR ?? null,
     missedReason: category === 'missed' ? missedReason : undefined,
     notes,
     tradingViewUrl,
@@ -158,6 +175,7 @@ export function TradeModal({
     const finalRecord = runRowCalculationEngine({
       ...previewRecord,
       category: effectiveCategory,
+      accountId: effectiveCategory === 'backtest' ? undefined : accountId,
       isMissed: effectiveCategory === 'missed',
       id: editingTrade?.id || generateTradeId(effectiveCategory.slice(0, 2)),
       asset: asset.trim().toUpperCase(),
@@ -277,6 +295,26 @@ export function TradeModal({
               </datalist>
             </div>
           </div>
+
+          {category !== 'backtest' ? (
+            <div>
+              <label className="mb-1.5 block font-medium text-slate-300">
+                Conto
+              </label>
+              <select
+                aria-label="Conto"
+                value={accountId}
+                onChange={(e) => setAccountId(e.target.value as AccountId)}
+                className="w-full rounded-md border border-[#263042] bg-[#0B0E14] px-3 py-2 font-mono text-slate-100"
+              >
+                {TRADING_ACCOUNTS.map((acc) => (
+                  <option key={acc.id} value={acc.id}>
+                    {acc.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          ) : null}
 
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-4">
             <div>

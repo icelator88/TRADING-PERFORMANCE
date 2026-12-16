@@ -1624,3 +1624,156 @@ export function calculateWeekdayInsights(
   };
 }
 
+export interface LiveOutperformanceInfo {
+  expectedTargetR: number;
+  deltaR: number;
+  matchedBacktestId?: string;
+}
+
+function parseEntryTimeMinutes(entryTime: string | undefined): number | null {
+  const match = (entryTime ?? '').trim().match(/(\d{1,2}):(\d{2})/);
+  if (!match) return null;
+  const h = Number(match[1]);
+  const m = Number(match[2]);
+  return Number.isFinite(h) && Number.isFinite(m) ? h * 60 + m : null;
+}
+
+function getTimeDistanceMinutes(a: TradeRecord, b: TradeRecord): number {
+  const ma = parseEntryTimeMinutes(a.entryTime);
+  const mb = parseEntryTimeMinutes(b.entryTime);
+  if (ma === null || mb === null) return 0;
+  return Math.abs(ma - mb);
+}
+
+/**
+ * Compares winning Journal Reale trades against matched Backtest target R (or explicit targetRR).
+ * Any winning live trade whose realized R exceeds its Backtest target R is classified as
+ * positive outperformance (never an execution error).
+ */
+export function evaluateLiveOutperformanceMap(
+  liveTrades: TradeRecord[],
+  backtestTrades: TradeRecord[],
+): Map<string, LiveOutperformanceInfo> {
+  const result = new Map<string, LiveOutperformanceInfo>();
+  if (liveTrades.length === 0) return result;
+
+  const sortedBt = sortTradesChronologically(
+    backtestTrades.filter((tr) => tr.category === 'backtest'),
+  );
+  const sortedLive = sortTradesChronologically(
+    liveTrades.filter((tr) => tr.category === 'live'),
+  );
+
+  const matchedBtIds = new Set<string>();
+  const matchedBtByLiveId = new Map<string, TradeRecord>();
+
+  // Pass 1: Date + Asset + Setup + Bias
+  sortedBt.forEach((bt) => {
+    let bestLive: TradeRecord | null = null;
+    let bestDist = Infinity;
+    const btAsset = bt.asset.trim().toUpperCase();
+    const btSetup = (bt.setup || bt.strategy || '').trim().toUpperCase();
+
+    for (const live of sortedLive) {
+      if (matchedBtByLiveId.has(live.id)) continue;
+      const liveAsset = live.asset.trim().toUpperCase();
+      const liveSetup = (live.setup || live.strategy || '').trim().toUpperCase();
+      if (
+        live.date === bt.date &&
+        liveAsset === btAsset &&
+        liveSetup === btSetup &&
+        live.bias === bt.bias
+      ) {
+        const dist = getTimeDistanceMinutes(bt, live);
+        if (dist < bestDist) {
+          bestDist = dist;
+          bestLive = live;
+        }
+      }
+    }
+
+    if (bestLive) {
+      matchedBtIds.add(bt.id);
+      matchedBtByLiveId.set(bestLive.id, bt);
+    }
+  });
+
+  // Pass 2: Fallback Date + Asset + Setup (with matching bias)
+  sortedBt.forEach((bt) => {
+    if (matchedBtIds.has(bt.id)) return;
+    let bestLive: TradeRecord | null = null;
+    let bestDist = Infinity;
+    const btAsset = bt.asset.trim().toUpperCase();
+    const btSetup = (bt.setup || bt.strategy || '').trim().toUpperCase();
+
+    for (const live of sortedLive) {
+      if (matchedBtByLiveId.has(live.id)) continue;
+      const liveAsset = live.asset.trim().toUpperCase();
+      const liveSetup = (live.setup || live.strategy || '').trim().toUpperCase();
+      const setupMatches = btSetup === liveSetup || !btSetup || !liveSetup;
+      if (
+        live.date === bt.date &&
+        liveAsset === btAsset &&
+        setupMatches &&
+        live.bias === bt.bias
+      ) {
+        const dist = getTimeDistanceMinutes(bt, live);
+        if (dist < bestDist) {
+          bestDist = dist;
+          bestLive = live;
+        }
+      }
+    }
+
+    if (bestLive) {
+      matchedBtIds.add(bt.id);
+      matchedBtByLiveId.set(bestLive.id, bt);
+    }
+  });
+
+  for (const live of sortedLive) {
+    if (live.netR <= 0 || (live.outcome !== 'TP' && live.outcome !== 'PARZIALE')) {
+      continue;
+    }
+
+    const matchedBt = matchedBtByLiveId.get(live.id);
+    let expectedTargetR: number | null = null;
+
+    if (matchedBt && matchedBt.netR > 0) {
+      expectedTargetR = roundTo(matchedBt.netR, 2);
+    } else if (matchedBt && typeof matchedBt.targetRR === 'number' && matchedBt.targetRR > 0) {
+      expectedTargetR = roundTo(matchedBt.targetRR, 2);
+    } else if (typeof live.targetRR === 'number' && Number.isFinite(live.targetRR) && live.targetRR > 0) {
+      expectedTargetR = roundTo(live.targetRR, 2);
+    }
+
+    if (expectedTargetR !== null && expectedTargetR > 0) {
+      const deltaR = roundTo(live.netR - expectedTargetR, 2);
+      if (deltaR > 0) {
+        result.set(live.id, {
+          expectedTargetR,
+          deltaR,
+          matchedBacktestId: matchedBt?.id,
+        });
+      }
+      continue;
+    }
+
+    if (
+      live.executionClassification === 'outperformance' &&
+      typeof live.outperformanceDeltaR === 'number' &&
+      Number.isFinite(live.outperformanceDeltaR) &&
+      live.outperformanceDeltaR > 0
+    ) {
+      const delta = roundTo(live.outperformanceDeltaR, 2);
+      result.set(live.id, {
+        expectedTargetR: roundTo(Math.max(0, live.netR - delta), 2),
+        deltaR: delta,
+      });
+    }
+  }
+
+  return result;
+}
+
+

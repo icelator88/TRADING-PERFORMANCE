@@ -18,10 +18,17 @@ import {
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import type {
   ActiveTab,
+  ExecutionClassification,
   GoogleSheetSource,
   Language,
+  SelectedAccountId,
   TradeCategory,
   TradeRecord,
+} from '../types/trading';
+import {
+  ARCHIVED_ACCOUNT_ID,
+  normalizeExistingAccountId,
+  normalizeSelectedAccountId,
 } from '../types/trading';
 import {
   isProgressiveRColumnKey,
@@ -38,6 +45,7 @@ export interface CloudUserSettings {
   activeTab: ActiveTab;
   selectedSetup: string;
   assetFilter: string;
+  selectedAccountId?: SelectedAccountId;
   activePortfolioAssets?: string[] | null;
   customAssets?: string[];
 }
@@ -127,11 +135,14 @@ function sanitizeSettingsPayload(
       : sanitizePortfolioAssets(settings.activePortfolioAssets);
   const customAssets = sanitizePortfolioAssets(settings.customAssets) ?? [];
 
+  const selectedAccountId = normalizeSelectedAccountId(settings.selectedAccountId);
+
   return {
     language,
     activeTab,
     selectedSetup,
     assetFilter,
+    selectedAccountId,
     activePortfolioAssets,
     customAssets,
   };
@@ -160,6 +171,7 @@ export function subscribeUserSettings(
           activeTab: (data.activeTab as ActiveTab) || 'dashboard',
           selectedSetup: String(data.selectedSetup ?? 'ALL'),
           assetFilter: String(data.assetFilter ?? 'ALL'),
+          selectedAccountId: normalizeSelectedAccountId(data.selectedAccountId),
           activePortfolioAssets: sanitizePortfolioAssets(data.activePortfolioAssets),
           customAssets: sanitizePortfolioAssets(data.customAssets) ?? [],
         }),
@@ -196,6 +208,7 @@ export async function saveUserSettingsInFirestore(
         activeTab: clean.activeTab,
         selectedSetup: clean.selectedSetup,
         assetFilter: clean.assetFilter,
+        selectedAccountId: clean.selectedAccountId ?? 'all',
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       };
@@ -212,6 +225,7 @@ export async function saveUserSettingsInFirestore(
         activeTab: clean.activeTab,
         selectedSetup: clean.selectedSetup,
         assetFilter: clean.assetFilter,
+        selectedAccountId: clean.selectedAccountId ?? 'all',
         customAssets: clean.customAssets ?? [],
         updatedAt: serverTimestamp(),
       };
@@ -356,7 +370,25 @@ function buildTradePayload(
   assignOptionalNum('entryPrice', trade.entryPrice, 0, 100000000);
   assignOptionalNum('slPrice', trade.slPrice, 0, 100000000);
   assignOptionalNum('tpPrice', trade.tpPrice, 0, 100000000);
+  assignOptionalNum('targetRR', trade.targetRR, -1000, 10000);
   assignOptionalNum('rrMax', trade.rrMax, -1000, 10000);
+  assignOptionalNum('outperformanceDeltaR', trade.outperformanceDeltaR, -1000, 10000);
+
+  if (safeCategory === 'live' || safeCategory === 'missed') {
+    payload.accountId = normalizeExistingAccountId(trade.accountId);
+  } else if (mode === 'update') {
+    payload.accountId = deleteField();
+  }
+
+  if (
+    trade.executionClassification === 'aligned' ||
+    trade.executionClassification === 'outperformance' ||
+    trade.executionClassification === 'error'
+  ) {
+    payload.executionClassification = trade.executionClassification;
+  } else if (mode === 'update') {
+    payload.executionClassification = deleteField();
+  }
 
   const extra = buildSanitizedExtraColumns(trade.extraColumns);
   if (extra) {
@@ -383,10 +415,21 @@ function docToTradeRecord(
       : 'live';
   const category: TradeCategory = forcedCategory ?? parsedCategory;
   const setup = normalizeSetupName(String(data.setup ?? data.strategy ?? 'S1'));
+  const accountId =
+    category === 'live' || category === 'missed'
+      ? normalizeExistingAccountId(data.accountId)
+      : undefined;
+  const executionClassification: ExecutionClassification | undefined =
+    data.executionClassification === 'aligned' ||
+    data.executionClassification === 'outperformance' ||
+    data.executionClassification === 'error'
+      ? data.executionClassification
+      : undefined;
 
   const base: TradeRecord = {
     id: typeof data.id === 'string' && data.id ? data.id : docId,
     category,
+    ...(accountId ? { accountId } : {}),
     date,
     day: typeof data.day === 'string' ? data.day : undefined,
     session: typeof data.session === 'string' ? data.session : undefined,
@@ -401,6 +444,7 @@ function docToTradeRecord(
     entryPrice: typeof data.entryPrice === 'number' ? data.entryPrice : null,
     slPrice: typeof data.slPrice === 'number' ? data.slPrice : null,
     tpPrice: typeof data.tpPrice === 'number' ? data.tpPrice : null,
+    targetRR: typeof data.targetRR === 'number' ? data.targetRR : null,
     outcome: normalizeOutcome(
       String(data.outcome ?? 'BE'),
       typeof data.netR === 'number' ? data.netR : null,
@@ -408,6 +452,11 @@ function docToTradeRecord(
     netR: typeof data.netR === 'number' ? roundTo(data.netR, 2) : 0,
     rrMax: typeof data.rrMax === 'number' ? data.rrMax : null,
     netReturnPct: typeof data.netReturnPct === 'number' ? roundTo(data.netReturnPct, 2) : 0,
+    executionClassification,
+    outperformanceDeltaR:
+      typeof data.outperformanceDeltaR === 'number'
+        ? roundTo(data.outperformanceDeltaR, 2)
+        : null,
     missedReason:
       category === 'missed' && typeof data.missedReason === 'string'
         ? data.missedReason
@@ -425,6 +474,51 @@ function docToTradeRecord(
   };
 
   return runRowCalculationEngine(base);
+}
+
+/**
+ * One-time safe migration on sign-in: assigns any existing live or missed Firestore doc
+ * missing accountId (or with legacy 'prop-25k-archived') to 'prop-25k-fundednext-archived'.
+ */
+export async function migrateLegacyAccountIdsInFirestore(uid: string): Promise<void> {
+  const safeUid = sanitizeId(uid, 'user');
+  const validAccountIds = new Set(['prop-100k-phase1', ARCHIVED_ACCOUNT_ID]);
+
+  const migrateCollection = async (colName: 'trades' | 'missedTrades') => {
+    const colPath = `users/${safeUid}/${colName}`;
+    try {
+      const snap = await getDocs(
+        query(collection(db, 'users', safeUid, colName), where('ownerId', '==', safeUid)),
+      );
+      const refsToUpdate: Array<{ id: string }> = [];
+      snap.forEach((docSnap) => {
+        const data = docSnap.data() as Record<string, unknown>;
+        const cat = colName === 'missedTrades' ? 'missed' : data.category;
+        if (cat !== 'live' && cat !== 'missed') return;
+        const currentAcc = typeof data.accountId === 'string' ? data.accountId.trim() : '';
+        if (!validAccountIds.has(currentAcc)) {
+          refsToUpdate.push({ id: docSnap.id });
+        }
+      });
+
+      const CHUNK_SIZE = 400;
+      for (let i = 0; i < refsToUpdate.length; i += CHUNK_SIZE) {
+        const chunk = refsToUpdate.slice(i, i + CHUNK_SIZE);
+        const batch = writeBatch(db);
+        chunk.forEach(({ id }) => {
+          batch.update(doc(db, 'users', safeUid, colName, id), {
+            accountId: ARCHIVED_ACCOUNT_ID,
+            updatedAt: serverTimestamp(),
+          });
+        });
+        await batch.commit();
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, colPath);
+    }
+  };
+
+  await Promise.all([migrateCollection('trades'), migrateCollection('missedTrades')]);
 }
 
 export async function migrateLegacyMissedTradesFromTradesCollection(

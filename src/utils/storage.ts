@@ -1,7 +1,11 @@
 import {
+  type ExecutionClassification,
   type Language,
   MISSED_REASONS,
+  normalizeExistingAccountId,
+  normalizeSelectedAccountId,
   type ProjectionSettings,
+  type SelectedAccountId,
   type TradeCategory,
   type TradeRecord,
 } from '../types/trading';
@@ -22,6 +26,7 @@ export const KEYS = {
   MECCANICO_LEGACY: 'diariotrade_meccanico_v1',
   LANGUAGE: 'diariotrade_language_v1',
   ACTIVE_PORTFOLIO_ASSETS: 'diariotrade_active_portfolio_assets_v1',
+  SELECTED_ACCOUNT_ID: 'diariotrade_selected_account_v1',
   PROJECTION_SETTINGS: 'diariotrade_projection_settings_v1',
 } as const;
 
@@ -115,9 +120,30 @@ function coerceLegacyTrade(
     ),
   );
 
+  const targetRR =
+    raw.targetRR != null && Number.isFinite(Number(raw.targetRR))
+      ? Number(raw.targetRR)
+      : null;
+  const outperformanceDeltaR =
+    raw.outperformanceDeltaR != null && Number.isFinite(Number(raw.outperformanceDeltaR))
+      ? roundTo(Number(raw.outperformanceDeltaR), 2)
+      : null;
+  const executionClassification: ExecutionClassification | undefined =
+    raw.executionClassification === 'outperformance' ||
+    raw.executionClassification === 'aligned' ||
+    raw.executionClassification === 'error'
+      ? raw.executionClassification
+      : undefined;
+
+  const accountId =
+    category === 'live' || category === 'missed'
+      ? normalizeExistingAccountId(raw.accountId)
+      : undefined;
+
   const base: TradeRecord = {
     id: typeof raw.id === 'string' && raw.id ? raw.id : generateTradeId(category.slice(0, 2)),
     category,
+    ...(accountId ? { accountId } : {}),
     date,
     day: typeof raw.day === 'string' ? raw.day : undefined,
     session: typeof raw.session === 'string' ? raw.session : undefined,
@@ -131,10 +157,13 @@ function coerceLegacyTrade(
     entryPrice: entryPrice !== null && Number.isFinite(entryPrice) ? entryPrice : null,
     slPrice: slPrice !== null && Number.isFinite(slPrice) ? slPrice : null,
     tpPrice: tpPrice !== null && Number.isFinite(tpPrice) ? tpPrice : null,
+    targetRR,
     outcome,
     netR: roundTo(netR, 2),
     rrMax,
     netReturnPct: roundTo(netR * riskPct, 2),
+    executionClassification,
+    outperformanceDeltaR,
     missedReason,
     notes: typeof raw.notes === 'string' ? raw.notes : typeof raw.note === 'string' ? raw.note : '',
     tradingViewUrl:
@@ -419,6 +448,24 @@ export function saveActivePortfolioAssetsPreference(assets: string[] | null): vo
       ),
     ).sort();
     localStorage.setItem(KEYS.ACTIVE_PORTFOLIO_ASSETS, JSON.stringify(clean));
+  } catch {
+    // ignore
+  }
+}
+
+export function loadSelectedAccountIdPreference(): SelectedAccountId {
+  try {
+    const raw = localStorage.getItem(KEYS.SELECTED_ACCOUNT_ID);
+    if (!raw) return 'all';
+    return normalizeSelectedAccountId(raw);
+  } catch {
+    return 'all';
+  }
+}
+
+export function saveSelectedAccountIdPreference(accountId: SelectedAccountId): void {
+  try {
+    localStorage.setItem(KEYS.SELECTED_ACCOUNT_ID, normalizeSelectedAccountId(accountId));
   } catch {
     // ignore
   }

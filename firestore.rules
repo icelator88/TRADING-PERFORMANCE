@@ -57,7 +57,7 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'id', 'ownerId', 'language', 'activeTab', 'selectedSetup', 'assetFilter',
-          'activePortfolioAssets', 'customAssets', 'createdAt', 'updatedAt'
+          'selectedAccountId', 'activePortfolioAssets', 'customAssets', 'createdAt', 'updatedAt'
         ])
         && data.id is string
         && data.id == settingId
@@ -70,13 +70,18 @@ service cloud.firestore {
         && data.language in ['it', 'en', 'es']
         && data.activeTab is string
         && data.activeTab.size() <= 16
-        && data.activeTab in ['dashboard', 'backtest', 'live', 'missed']
+        && data.activeTab in ['dashboard', 'backtest', 'live', 'missed', 'projection']
         && data.selectedSetup is string
         && data.selectedSetup.size() >= 1
         && data.selectedSetup.size() <= 40
         && data.assetFilter is string
         && data.assetFilter.size() >= 1
         && data.assetFilter.size() <= 32
+        && (!('selectedAccountId' in data) || (
+          data.selectedAccountId is string
+          && data.selectedAccountId.size() <= 40
+          && data.selectedAccountId in ['prop-100k-phase1', 'prop-25k-fundednext-archived', 'all']
+        ))
         && (!('activePortfolioAssets' in data) || (
           data.activePortfolioAssets is list
           && data.activePortfolioAssets.size() <= 100
@@ -120,11 +125,11 @@ service cloud.firestore {
           'notes', 'tradingViewUrl', 'clientCreatedAt', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'id', 'ownerId', 'category', 'date', 'day', 'session', 'entryTime', 'exitTime',
+          'id', 'ownerId', 'category', 'accountId', 'date', 'day', 'session', 'entryTime', 'exitTime',
           'asset', 'setup', 'strategy', 'isMissed', 'bias', 'riskPct',
           'entryPrice', 'slPrice', 'tpPrice', 'slPips', 'tpPips', 'targetRR',
-          'outcome', 'netR', 'rrMax', 'netReturnPct', 'missedReason',
-          'notes', 'tradingViewUrl', 'extraColumns', 'clientCreatedAt', 'createdAt', 'updatedAt'
+          'outcome', 'netR', 'rrMax', 'netReturnPct', 'executionClassification', 'outperformanceDeltaR',
+          'missedReason', 'notes', 'tradingViewUrl', 'extraColumns', 'clientCreatedAt', 'createdAt', 'updatedAt'
         ])
         && data.id is string
         && data.id == tradeId
@@ -180,6 +185,17 @@ service cloud.firestore {
         && isOptionalNumber(data, 'tpPips', 0, 1000000)
         && isOptionalNumber(data, 'targetRR', -1000, 10000)
         && isOptionalNumber(data, 'rrMax', -1000, 10000)
+        && isOptionalNumber(data, 'outperformanceDeltaR', -1000, 10000)
+        && (!('accountId' in data) || (
+          data.accountId is string
+          && data.accountId.size() <= 40
+          && data.accountId in ['prop-100k-phase1', 'prop-25k-fundednext-archived']
+        ))
+        && (!('executionClassification' in data) || (
+          data.executionClassification is string
+          && data.executionClassification.size() <= 24
+          && data.executionClassification in ['aligned', 'outperformance', 'error']
+        ))
         && (!('extraColumns' in data) || (data.extraColumns is map && data.extraColumns.size() <= 20));
     }
 
@@ -190,11 +206,11 @@ service cloud.firestore {
           'notes', 'tradingViewUrl', 'clientCreatedAt', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'id', 'ownerId', 'category', 'date', 'day', 'session', 'entryTime', 'exitTime',
+          'id', 'ownerId', 'category', 'accountId', 'date', 'day', 'session', 'entryTime', 'exitTime',
           'asset', 'setup', 'strategy', 'isMissed', 'bias', 'riskPct',
           'entryPrice', 'slPrice', 'tpPrice', 'slPips', 'tpPips', 'targetRR',
-          'outcome', 'netR', 'rrMax', 'netReturnPct', 'missedReason',
-          'notes', 'tradingViewUrl', 'extraColumns', 'clientCreatedAt', 'createdAt', 'updatedAt'
+          'outcome', 'netR', 'rrMax', 'netReturnPct', 'executionClassification', 'outperformanceDeltaR',
+          'missedReason', 'notes', 'tradingViewUrl', 'extraColumns', 'clientCreatedAt', 'createdAt', 'updatedAt'
         ])
         && data.id is string
         && data.id == tradeId
@@ -250,6 +266,17 @@ service cloud.firestore {
         && isOptionalNumber(data, 'tpPips', 0, 1000000)
         && isOptionalNumber(data, 'targetRR', -1000, 10000)
         && isOptionalNumber(data, 'rrMax', -1000, 10000)
+        && isOptionalNumber(data, 'outperformanceDeltaR', -1000, 10000)
+        && (!('accountId' in data) || (
+          data.accountId is string
+          && data.accountId.size() <= 40
+          && data.accountId in ['prop-100k-phase1', 'prop-25k-fundednext-archived']
+        ))
+        && (!('executionClassification' in data) || (
+          data.executionClassification is string
+          && data.executionClassification.size() <= 24
+          && data.executionClassification in ['aligned', 'outperformance', 'error']
+        ))
         && (!('extraColumns' in data) || (data.extraColumns is map && data.extraColumns.size() <= 20));
     }
 
@@ -337,7 +364,7 @@ service cloud.firestore {
           && parentUserExists(userId)
           && incoming().diff(existing()).affectedKeys().hasOnly([
             'language', 'activeTab', 'selectedSetup', 'assetFilter',
-            'activePortfolioAssets', 'customAssets', 'updatedAt'
+            'selectedAccountId', 'activePortfolioAssets', 'customAssets', 'updatedAt'
           ]);
         allow delete: if isAuthenticatedAccount()
           && isValidId(userId)
@@ -373,11 +400,11 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && parentUserExists(userId)
           && incoming().diff(existing()).affectedKeys().hasOnly([
-            'category', 'date', 'day', 'session', 'entryTime', 'exitTime',
+            'category', 'accountId', 'date', 'day', 'session', 'entryTime', 'exitTime',
             'asset', 'setup', 'strategy', 'isMissed', 'bias', 'riskPct',
             'entryPrice', 'slPrice', 'tpPrice', 'slPips', 'tpPips', 'targetRR',
-            'outcome', 'netR', 'rrMax', 'netReturnPct', 'missedReason',
-            'notes', 'tradingViewUrl', 'extraColumns', 'updatedAt'
+            'outcome', 'netR', 'rrMax', 'netReturnPct', 'executionClassification', 'outperformanceDeltaR',
+            'missedReason', 'notes', 'tradingViewUrl', 'extraColumns', 'updatedAt'
           ]);
         allow delete: if isAuthenticatedAccount()
           && isValidId(userId)
@@ -413,11 +440,11 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && parentUserExists(userId)
           && incoming().diff(existing()).affectedKeys().hasOnly([
-            'category', 'date', 'day', 'session', 'entryTime', 'exitTime',
+            'category', 'accountId', 'date', 'day', 'session', 'entryTime', 'exitTime',
             'asset', 'setup', 'strategy', 'isMissed', 'bias', 'riskPct',
             'entryPrice', 'slPrice', 'tpPrice', 'slPips', 'tpPips', 'targetRR',
-            'outcome', 'netR', 'rrMax', 'netReturnPct', 'missedReason',
-            'notes', 'tradingViewUrl', 'extraColumns', 'updatedAt'
+            'outcome', 'netR', 'rrMax', 'netReturnPct', 'executionClassification', 'outperformanceDeltaR',
+            'missedReason', 'notes', 'tradingViewUrl', 'extraColumns', 'updatedAt'
           ]);
         allow delete: if isAuthenticatedAccount()
           && isValidId(userId)

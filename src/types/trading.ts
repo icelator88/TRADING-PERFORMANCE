@@ -4,6 +4,56 @@ export type ActiveTab = 'dashboard' | 'backtest' | 'live' | 'missed' | 'projecti
 
 export type TradeCategory = 'backtest' | 'live' | 'missed';
 
+export type AccountId = 'prop-100k-phase1' | 'prop-25k-fundednext-archived';
+
+export type SelectedAccountId = AccountId | 'all';
+
+export type ExecutionClassification = 'aligned' | 'outperformance' | 'error';
+
+export interface TradingAccountConfig {
+  id: AccountId;
+  label: string;
+  status: 'active' | 'archived';
+  startDate?: string; // YYYY-MM-DD
+}
+
+export const DEFAULT_ACTIVE_ACCOUNT_ID: AccountId = 'prop-100k-phase1';
+export const ARCHIVED_ACCOUNT_ID: AccountId = 'prop-25k-fundednext-archived';
+export const PROP_100K_START_DATE = '2026-12-16';
+
+export const TRADING_ACCOUNTS: readonly TradingAccountConfig[] = [
+  {
+    id: 'prop-100k-phase1',
+    label: '100k - Phase 1',
+    status: 'active',
+    startDate: PROP_100K_START_DATE,
+  },
+  {
+    id: 'prop-25k-fundednext-archived',
+    label: 'Prop 25k FundedNext (Archived)',
+    status: 'archived',
+  },
+] as const;
+
+export function normalizeExistingAccountId(raw: unknown): AccountId {
+  const val = typeof raw === 'string' ? raw.trim() : '';
+  if (val === 'prop-100k-phase1') return 'prop-100k-phase1';
+  if (val === 'prop-25k-fundednext-archived' || val === 'prop-25k-archived') {
+    return 'prop-25k-fundednext-archived';
+  }
+  return ARCHIVED_ACCOUNT_ID;
+}
+
+export function normalizeSelectedAccountId(raw: unknown): SelectedAccountId {
+  const val = typeof raw === 'string' ? raw.trim() : '';
+  if (val === 'prop-100k-phase1') return 'prop-100k-phase1';
+  if (val === 'prop-25k-fundednext-archived' || val === 'prop-25k-archived') {
+    return 'prop-25k-fundednext-archived';
+  }
+  if (val === 'all') return 'all';
+  return 'all';
+}
+
 export type BiasType = 'LONG' | 'SHORT';
 
 export type OutcomeType = 'TP' | 'STOP LOSS' | 'BE' | 'PARZIALE' | 'UNFILLED';
@@ -29,6 +79,7 @@ export type MissedReason = (typeof MISSED_REASONS)[number];
 export interface TradeRecord {
   id: string;
   category: TradeCategory;
+  accountId?: AccountId;
   date: string; // YYYY-MM-DD
   day?: string;
   session?: string;
@@ -43,10 +94,13 @@ export interface TradeRecord {
   entryPrice?: number | null;
   slPrice?: number | null;
   tpPrice?: number | null;
+  targetRR?: number | null;
   outcome: OutcomeType;
   netR: number; // # R realized (e.g. +2.5, -1.0, 0)
   rrMax?: number | null;
   netReturnPct: number; // # R * riskPct
+  executionClassification?: ExecutionClassification;
+  outperformanceDeltaR?: number | null;
   missedReason?: string;
   notes?: string;
   tradingViewUrl?: string;
@@ -224,6 +278,10 @@ export type MappingField =
   | 'outcome'
   | 'netR'
   | 'rrMax'
+  | 'accountId'
+  | 'targetRR'
+  | 'outperformanceDeltaR'
+  | 'executionClassification'
   | 'missedReason'
   | 'notes'
   | 'tradingViewUrl';

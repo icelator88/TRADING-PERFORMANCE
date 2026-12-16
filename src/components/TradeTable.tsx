@@ -1,12 +1,14 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, ExternalLink } from 'lucide-react';
 import type { TranslationSet } from '../i18n/translations';
-import type { TradeCategory, TradeRecord } from '../types/trading';
+import type { AccountId, TradeCategory, TradeRecord } from '../types/trading';
+import { normalizeExistingAccountId, TRADING_ACCOUNTS } from '../types/trading';
 import {
   formatDisplayDate,
   formatPct,
   formatR,
   isProgressiveRColumnKey,
+  type LiveOutperformanceInfo,
   roundTo,
   sortTradesChronologically,
 } from '../utils/calculations';
@@ -18,12 +20,16 @@ interface TradeTableProps {
   t: TranslationSet;
   emptyMessage: string;
   showProgressiveR?: boolean;
+  showAccountBadge?: boolean;
+  outperformanceMap?: Map<string, LiveOutperformanceInfo>;
   highlightedTradeIds?: string[];
   highlightDate?: string | null;
+  accountUpdatingId?: string | null;
   onAddFirst: () => void;
   onLoadDemo?: () => void;
   onEdit: (trade: TradeRecord) => void;
   onDelete: (trade: TradeRecord) => void;
+  onAccountChange?: (trade: TradeRecord, nextAccountId: AccountId) => void | Promise<void>;
 }
 
 function getSafeTradeLinkHref(raw?: string): string | null {
@@ -50,12 +56,16 @@ export const TradeTable = memo(function TradeTable({
   t,
   emptyMessage,
   showProgressiveR = false,
+  showAccountBadge = false,
+  outperformanceMap,
   highlightedTradeIds,
   highlightDate,
+  accountUpdatingId = null,
   onAddFirst,
   onLoadDemo,
   onEdit,
   onDelete,
+  onAccountChange,
 }: TradeTableProps) {
   const ordered = useMemo(
     () => sortTradesChronologically(trades).reverse(),
@@ -300,6 +310,9 @@ export const TradeTable = memo(function TradeTable({
           <thead>
             <tr className="border-b border-[#1E2634] bg-[#0B0E14] text-xs font-semibold text-slate-400">
               <th className="px-3.5 py-3 whitespace-nowrap">{t.table.date}</th>
+              {category === 'live' || category === 'missed' ? (
+                <th className="px-3.5 py-3 whitespace-nowrap">Conto</th>
+              ) : null}
               <th className="px-3.5 py-3 whitespace-nowrap">{t.table.asset}</th>
               <th className="px-3.5 py-3 whitespace-nowrap">{t.table.setup}</th>
               <th className="px-3.5 py-3 whitespace-nowrap">{t.table.bias}</th>
@@ -366,6 +379,27 @@ export const TradeTable = memo(function TradeTable({
                 (highlightedSet.size === 0 &&
                   Boolean(highlightDate && trade.date === highlightDate));
 
+              const outperformanceInfo =
+                category === 'live' ? outperformanceMap?.get(trade.id) : undefined;
+              const fallbackDelta =
+                category === 'live' &&
+                !outperformanceInfo &&
+                trade.executionClassification === 'outperformance' &&
+                typeof trade.outperformanceDeltaR === 'number' &&
+                trade.outperformanceDeltaR > 0
+                  ? roundTo(trade.outperformanceDeltaR, 2)
+                  : null;
+              const positiveDeltaR = outperformanceInfo?.deltaR ?? fallbackDelta;
+              const expectedTargetR = outperformanceInfo?.expectedTargetR ?? null;
+
+              const resolvedAccountId = normalizeExistingAccountId(trade.accountId);
+              const accountLabelShort =
+                resolvedAccountId === 'prop-100k-phase1'
+                  ? '100k'
+                  : category !== 'backtest'
+                    ? '25k Arch.'
+                    : null;
+
               return (
                 <tr
                   key={trade.id}
@@ -379,6 +413,17 @@ export const TradeTable = memo(function TradeTable({
                   <td className="px-3.5 py-2 font-mono text-slate-200 tabular-nums whitespace-nowrap">
                     <span className="inline-flex items-center gap-1.5">
                       <span>{formatDisplayDate(trade.date)}</span>
+                      {showAccountBadge && !onAccountChange && accountLabelShort ? (
+                        <span
+                          className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold ${
+                            resolvedAccountId === 'prop-100k-phase1'
+                              ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-300'
+                              : 'border-amber-500/30 bg-amber-500/10 text-amber-300'
+                          }`}
+                        >
+                          {accountLabelShort}
+                        </span>
+                      ) : null}
                       {isHighlighted ? (
                         <span className="rounded bg-rose-500/25 px-1.5 py-0.5 text-[10px] font-semibold text-rose-200 ring-1 ring-rose-400/40">
                           Errore
@@ -386,6 +431,50 @@ export const TradeTable = memo(function TradeTable({
                       ) : null}
                     </span>
                   </td>
+                  {category === 'live' || category === 'missed' ? (
+                    <td className="px-3.5 py-2 whitespace-nowrap">
+                      {onAccountChange ? (
+                        <select
+                          aria-label={`Conto per ${trade.asset} ${formatDisplayDate(trade.date)}`}
+                          value={resolvedAccountId}
+                          disabled={accountUpdatingId === trade.id}
+                          onChange={(e) => {
+                            const nextAccount = normalizeExistingAccountId(e.target.value);
+                            if (nextAccount !== resolvedAccountId) {
+                              void onAccountChange(trade, nextAccount);
+                            }
+                          }}
+                          className={`cursor-pointer rounded border px-2 py-1 font-mono text-[11px] font-semibold transition-colors focus:outline-none disabled:cursor-not-allowed disabled:opacity-50 ${
+                            resolvedAccountId === 'prop-100k-phase1'
+                              ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300 hover:border-emerald-400'
+                              : 'border-amber-500/35 bg-amber-500/10 text-amber-300 hover:border-amber-400'
+                          }`}
+                        >
+                          {TRADING_ACCOUNTS.map((acc) => (
+                            <option
+                              key={acc.id}
+                              value={acc.id}
+                              className="bg-[#0B0E14] text-slate-100"
+                            >
+                              {acc.label}
+                            </option>
+                          ))}
+                        </select>
+                      ) : (
+                        <span
+                          className={`rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
+                            resolvedAccountId === 'prop-100k-phase1'
+                              ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-300'
+                              : 'border-amber-500/30 bg-amber-500/10 text-amber-300'
+                          }`}
+                        >
+                          {resolvedAccountId === 'prop-100k-phase1'
+                            ? '100k - Phase 1'
+                            : 'Prop 25k FundedNext (Archived)'}
+                        </span>
+                      )}
+                    </td>
+                  ) : null}
                   <td className="px-3.5 py-2 font-mono font-semibold text-slate-100 whitespace-nowrap">
                     {trade.asset}
                   </td>
@@ -410,7 +499,21 @@ export const TradeTable = memo(function TradeTable({
                   <td
                     className={`px-3.5 py-2 text-right font-mono font-semibold ${rColor} tabular-nums whitespace-nowrap`}
                   >
-                    {formatR(trade.netR)}
+                    <span className="inline-flex items-center justify-end gap-1.5">
+                      <span>{formatR(trade.netR)}</span>
+                      {positiveDeltaR !== null && positiveDeltaR > 0 ? (
+                        <span
+                          title={
+                            expectedTargetR !== null
+                              ? `Sovraperformance positiva vs Backtest (+${positiveDeltaR.toFixed(2)} R rispetto al target ${expectedTargetR.toFixed(2)} R)`
+                              : `Sovraperformance positiva (+${positiveDeltaR.toFixed(2)} R oltre target)`
+                          }
+                          className="rounded border border-emerald-500/40 bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-300"
+                        >
+                          +{positiveDeltaR.toFixed(2)} R
+                        </span>
+                      ) : null}
+                    </span>
                   </td>
                   <td className="px-3.5 py-2 text-right font-mono text-slate-300 tabular-nums whitespace-nowrap">
                     {trade.rrMax != null ? trade.rrMax.toFixed(2) : '—'}

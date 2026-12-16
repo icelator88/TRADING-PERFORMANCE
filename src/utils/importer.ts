@@ -2,8 +2,13 @@ import * as XLSXModule from 'xlsx';
 import * as pdfjsLib from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import {
+  type AccountId,
+  ARCHIVED_ACCOUNT_ID,
+  DEFAULT_ACTIVE_ACCOUNT_ID,
+  type ExecutionClassification,
   type MappingField,
   MISSED_REASONS,
+  normalizeExistingAccountId,
   type OutcomeType,
   type ParsedSheetData,
   type TradeCategory,
@@ -628,6 +633,9 @@ function areOptionalNumbersEqual(
 
 function areTradesEquivalentForUpsert(a: TradeRecord, b: TradeRecord): boolean {
   if (a.category !== b.category) return false;
+  if ((a.category === 'live' || a.category === 'missed') && (a.accountId ?? '') !== (b.accountId ?? '')) {
+    return false;
+  }
   if (normalizeImportDate(a.date) !== normalizeImportDate(b.date)) return false;
   if ((a.day ?? '').trim() !== (b.day ?? '').trim()) return false;
   if ((a.session ?? '').trim() !== (b.session ?? '').trim()) return false;
@@ -646,6 +654,9 @@ function areTradesEquivalentForUpsert(a: TradeRecord, b: TradeRecord): boolean {
   if (!areOptionalNumbersEqual(a.netR, b.netR)) return false;
   if (!areOptionalNumbersEqual(a.netReturnPct, b.netReturnPct)) return false;
   if (!areOptionalNumbersEqual(a.rrMax, b.rrMax)) return false;
+  if (!areOptionalNumbersEqual(a.targetRR, b.targetRR)) return false;
+  if (!areOptionalNumbersEqual(a.outperformanceDeltaR, b.outperformanceDeltaR)) return false;
+  if ((a.executionClassification ?? '') !== (b.executionClassification ?? '')) return false;
   if (!areOptionalNumbersEqual(a.entryPrice, b.entryPrice, 0.000001)) return false;
   if (!areOptionalNumbersEqual(a.slPrice, b.slPrice, 0.000001)) return false;
   if (!areOptionalNumbersEqual(a.tpPrice, b.tpPrice, 0.000001)) return false;
@@ -674,9 +685,15 @@ export function mergeImportedTradeWithExisting(
   const setup = normalizeSetupName(incoming.setup || incoming.strategy || 'S1');
   const nextExtra = buildStableExtraColumnsMap(incoming.extraColumns);
 
+  const resolvedAccountId =
+    category === 'live' || category === 'missed'
+      ? existing.accountId ?? incoming.accountId ?? ARCHIVED_ACCOUNT_ID
+      : undefined;
+
   const merged: TradeRecord = {
     id: existing.id,
     category,
+    ...(resolvedAccountId ? { accountId: resolvedAccountId } : {}),
     date: incoming.date,
     day: incoming.day?.trim() || undefined,
     session: incoming.session?.trim() || undefined,
@@ -696,12 +713,17 @@ export function mergeImportedTradeWithExisting(
     entryPrice: incoming.entryPrice ?? null,
     slPrice: incoming.slPrice ?? null,
     tpPrice: incoming.tpPrice ?? null,
+    targetRR: incoming.targetRR ?? existing.targetRR ?? null,
     outcome: incoming.outcome,
     netR: Number.isFinite(incoming.netR) ? roundTo(incoming.netR, 2) : 0,
     rrMax: incoming.rrMax ?? null,
     netReturnPct: Number.isFinite(incoming.netReturnPct)
       ? roundTo(incoming.netReturnPct, 2)
       : 0,
+    executionClassification:
+      incoming.executionClassification ?? existing.executionClassification,
+    outperformanceDeltaR:
+      incoming.outperformanceDeltaR ?? existing.outperformanceDeltaR ?? null,
     missedReason:
       category === 'missed'
         ? incoming.missedReason?.trim() ||
@@ -944,6 +966,11 @@ interface ResolvedColIndices {
   setup?: number;
   riskPct?: number;
   netReturnPct?: number;
+  accountId?: number;
+  targetRR?: number;
+  outperformanceDeltaR?: number;
+  executionClassification?: number;
+  missedReason?: number;
   maxMappedCol: number;
 }
 
@@ -1109,6 +1136,44 @@ function resolveHeaderColumns(row: unknown[]): {
       detected.setup = idx;
       matchedNamedCount++;
       maxIdx = Math.max(maxIdx, idx);
+    } else if (
+      (label === 'ACCOUNT ID' || label === 'ACCOUNT' || label === 'CONTO') &&
+      detected.accountId === undefined
+    ) {
+      detected.accountId = idx;
+      matchedNamedCount++;
+      maxIdx = Math.max(maxIdx, idx);
+    } else if (
+      (label === 'TARGET RR' || label === 'TARGET R' || label === 'RR TARGET') &&
+      detected.targetRR === undefined
+    ) {
+      detected.targetRR = idx;
+      matchedNamedCount++;
+      maxIdx = Math.max(maxIdx, idx);
+    } else if (
+      (label === 'OUTPERFORMANCE DELTA R' ||
+        label === 'SOVRAPERFORMANCE' ||
+        label === 'DELTA SOVRAPERFORMANCE') &&
+      detected.outperformanceDeltaR === undefined
+    ) {
+      detected.outperformanceDeltaR = idx;
+      matchedNamedCount++;
+      maxIdx = Math.max(maxIdx, idx);
+    } else if (
+      (label === 'CLASSIFICAZIONE ESECUZIONE' ||
+        label === 'EXECUTION CLASSIFICATION') &&
+      detected.executionClassification === undefined
+    ) {
+      detected.executionClassification = idx;
+      matchedNamedCount++;
+      maxIdx = Math.max(maxIdx, idx);
+    } else if (
+      (label === 'MOTIVO MANCATO INGRESSO' || label === 'MISSED REASON') &&
+      detected.missedReason === undefined
+    ) {
+      detected.missedReason = idx;
+      matchedNamedCount++;
+      maxIdx = Math.max(maxIdx, idx);
     }
   });
 
@@ -1149,6 +1214,11 @@ function resolveHeaderColumns(row: unknown[]): {
         setup: detected.setup,
         riskPct: detected.riskPct,
         netReturnPct: detected.netReturnPct,
+        accountId: detected.accountId,
+        targetRR: detected.targetRR,
+        outperformanceDeltaR: detected.outperformanceDeltaR,
+        executionClassification: detected.executionClassification,
+        missedReason: detected.missedReason,
         maxMappedCol: Math.max(maxIdx, baseCol + 11),
       },
     };
@@ -1404,6 +1474,11 @@ function rowsMatrixToParsedSheet(
           activeCols.setup,
           activeCols.riskPct,
           activeCols.netReturnPct,
+          activeCols.accountId,
+          activeCols.targetRR,
+          activeCols.outperformanceDeltaR,
+          activeCols.executionClassification,
+          activeCols.missedReason,
         ].filter((n): n is number => typeof n === 'number' && n >= 0),
       );
       const scanStart = Math.max(
@@ -1453,6 +1528,26 @@ function rowsMatrixToParsedSheet(
       activeCols.netReturnPct !== undefined && activeCols.netReturnPct >= 0
         ? parseNumericRCell(row[activeCols.netReturnPct])
         : null;
+    const accountIdColRaw =
+      activeCols.accountId !== undefined && activeCols.accountId >= 0
+        ? String(row[activeCols.accountId] ?? '').trim()
+        : undefined;
+    const targetRRColVal =
+      activeCols.targetRR !== undefined && activeCols.targetRR >= 0
+        ? parseNumericRCell(row[activeCols.targetRR])
+        : null;
+    const outperfDeltaColVal =
+      activeCols.outperformanceDeltaR !== undefined && activeCols.outperformanceDeltaR >= 0
+        ? parseNumericRCell(row[activeCols.outperformanceDeltaR])
+        : null;
+    const execClassColRaw =
+      activeCols.executionClassification !== undefined && activeCols.executionClassification >= 0
+        ? String(row[activeCols.executionClassification] ?? '').trim().toLowerCase()
+        : '';
+    const missedReasonColRaw =
+      activeCols.missedReason !== undefined && activeCols.missedReason >= 0
+        ? String(row[activeCols.missedReason] ?? '').trim()
+        : '';
 
     const rowObj: Record<string, string> = {
       DATA: dateIso,
@@ -1474,6 +1569,13 @@ function rowsMatrixToParsedSheet(
       ...(resolvedRowAsset ? { ASSET: resolvedRowAsset, __rowAsset: resolvedRowAsset } : {}),
       ...(riskColVal !== null ? { 'RISK %': String(riskColVal) } : {}),
       ...(returnColVal !== null ? { 'RETURN %': String(returnColVal) } : {}),
+      ...(accountIdColRaw !== undefined ? { 'ACCOUNT ID': accountIdColRaw } : {}),
+      ...(targetRRColVal !== null ? { 'TARGET RR': String(targetRRColVal) } : {}),
+      ...(outperfDeltaColVal !== null
+        ? { 'OUTPERFORMANCE DELTA R': String(outperfDeltaColVal) }
+        : {}),
+      ...(execClassColRaw ? { 'CLASSIFICAZIONE ESECUZIONE': execClassColRaw } : {}),
+      ...(missedReasonColRaw ? { 'MOTIVO MANCATO': missedReasonColRaw } : {}),
     };
 
     blockCounts[effectiveBlockIndex] = (blockCounts[effectiveBlockIndex] ?? 0) + 1;
@@ -1484,6 +1586,17 @@ function rowsMatrixToParsedSheet(
   const headers: string[] = [...STRICT_HEADERS];
   if (hasPerRowAsset) headers.push('ASSET');
   if (parsedRows.some((r) => 'RISK %' in r)) headers.push('RISK %');
+  if (parsedRows.some((r) => 'ACCOUNT ID' in r)) headers.push('ACCOUNT ID');
+  if (parsedRows.some((r) => 'TARGET RR' in r)) headers.push('TARGET RR');
+  if (parsedRows.some((r) => 'OUTPERFORMANCE DELTA R' in r)) {
+    headers.push('OUTPERFORMANCE DELTA R');
+  }
+  if (parsedRows.some((r) => 'CLASSIFICAZIONE ESECUZIONE' in r)) {
+    headers.push('CLASSIFICAZIONE ESECUZIONE');
+  }
+  if (parsedRows.some((r) => 'MOTIVO MANCATO' in r)) {
+    headers.push('MOTIVO MANCATO');
+  }
 
   return {
     sheetName: sheetName.trim(),
@@ -1682,6 +1795,16 @@ export function autoDetectColumnMapping(headers: string[]): Record<string, Mappi
       mapping[h] = 'setup';
     } else if (upper === 'RISK %' || upper === 'RISCHIO %' || upper === 'RISK') {
       mapping[h] = 'riskPct';
+    } else if (upper === 'ACCOUNT ID' || upper === 'ACCOUNT' || upper === 'CONTO') {
+      mapping[h] = 'accountId';
+    } else if (upper === 'TARGET RR' || upper === 'TARGET R' || upper === 'RR TARGET') {
+      mapping[h] = 'targetRR';
+    } else if (upper === 'OUTPERFORMANCE DELTA R' || upper === 'SOVRAPERFORMANCE') {
+      mapping[h] = 'outperformanceDeltaR';
+    } else if (upper === 'CLASSIFICAZIONE ESECUZIONE' || upper === 'EXECUTION CLASSIFICATION') {
+      mapping[h] = 'executionClassification';
+    } else if (upper === 'MOTIVO MANCATO' || upper === 'MOTIVO MANCATO INGRESSO') {
+      mapping[h] = 'missedReason';
     } else {
       mapping[h] = strictPositional[idx] ?? 'ignore';
     }
@@ -1807,12 +1930,14 @@ export function buildTradesFromSheet(
   options?: {
     idBuilder?: (ctx: BuildTradeIdContext) => string;
     tableIndexOffset?: number;
+    defaultAccountId?: AccountId;
   },
 ): TradeRecord[] {
   const trades: TradeRecord[] = [];
   const now = Date.now();
   const fallbackAsset = defaultAsset.trim().toUpperCase() || 'CHF/JPY';
   const tableIndexOffset = options?.tableIndexOffset ?? 0;
+  const hasExplicitAccountColumn = sheet.headers.some((h) => mapping[h] === 'accountId');
 
   sheet.rows.forEach((rawRow, idx) => {
     const fieldValues: Partial<Record<MappingField, string>> = {};
@@ -1838,6 +1963,21 @@ export function buildTradesFromSheet(
 
     const netRParsed = parseNumericRCell(fieldValues.netR ?? rawRow.R);
     const rrMaxParsed = parseNumericRCell(fieldValues.rrMax ?? rawRow['RR MAX']);
+    const targetRRParsed = parseNumericRCell(fieldValues.targetRR ?? rawRow['TARGET RR']);
+    const outperfDeltaParsed = parseNumericRCell(
+      fieldValues.outperformanceDeltaR ?? rawRow['OUTPERFORMANCE DELTA R'],
+    );
+    const execClassRaw = String(
+      fieldValues.executionClassification ?? rawRow['CLASSIFICAZIONE ESECUZIONE'] ?? '',
+    )
+      .trim()
+      .toLowerCase();
+    const executionClassification: ExecutionClassification | undefined =
+      execClassRaw === 'outperformance' ||
+      execClassRaw === 'aligned' ||
+      execClassRaw === 'error'
+        ? (execClassRaw as ExecutionClassification)
+        : undefined;
 
     const outcome =
       targetCategory === 'backtest'
@@ -1881,11 +2021,20 @@ export function buildTradesFromSheet(
     const tpParsed = parseNumericRCell(fieldValues.tpPrice);
     const normEntryTime = normalizeImportTime(fieldValues.entryTime ?? rawRow.ORARIO ?? '');
 
-    const mappedReason = String(fieldValues.missedReason ?? '').trim();
+    const mappedReason = String(
+      fieldValues.missedReason ?? rawRow['MOTIVO MANCATO'] ?? '',
+    ).trim();
     const missedReason =
       finalCategory === 'missed'
         ? mappedReason ||
           (outcome === 'UNFILLED' ? 'Ordine Non Fillato' : MISSED_REASONS[0])
+        : undefined;
+
+    const resolvedAccountId: AccountId | undefined =
+      finalCategory === 'live' || finalCategory === 'missed'
+        ? hasExplicitAccountColumn
+          ? normalizeExistingAccountId(fieldValues.accountId)
+          : options?.defaultAccountId ?? DEFAULT_ACTIVE_ACCOUNT_ID
         : undefined;
 
     const rowIndex = Number.parseInt(rawRow.__rowIndex ?? '', 10) || idx + 1;
@@ -1915,6 +2064,7 @@ export function buildTradesFromSheet(
     const base: TradeRecord = {
       id: tradeId,
       category: finalCategory,
+      ...(resolvedAccountId ? { accountId: resolvedAccountId } : {}),
       date: parsedDate,
       day: String(fieldValues.day ?? rawRow.GIORNO ?? '').trim() || undefined,
       session: String(fieldValues.session ?? rawRow.SESSIONE ?? '').trim() || undefined,
@@ -1928,10 +2078,14 @@ export function buildTradesFromSheet(
       entryPrice: entryParsed,
       slPrice: slParsed,
       tpPrice: tpParsed,
+      targetRR: targetRRParsed,
       outcome,
       netR,
       rrMax: rrMaxParsed,
       netReturnPct: roundTo(netR * riskPct, 2),
+      executionClassification,
+      outperformanceDeltaR:
+        outperfDeltaParsed !== null ? roundTo(outperfDeltaParsed, 2) : null,
       missedReason,
       notes: notesText,
       tradingViewUrl: String(fieldValues.tradingViewUrl ?? rawRow.LINK ?? '').trim(),
@@ -1954,14 +2108,18 @@ export function exportTradesCsv(trades: TradeRecord[], filenamePrefix: string): 
     'Setup',
     'Direzione',
     'Stato',
+    'Account ID',
     'Rischio %',
     'Entry',
     'SL',
     'TP',
+    'Target RR',
     'Esito',
     'R:R Netto',
     'RR Max',
     'Rendimento %',
+    'Outperformance Delta R',
+    'Classificazione Esecuzione',
     'Motivo Mancato Ingresso',
     'Note',
     'TradingView Link',
@@ -1985,14 +2143,20 @@ export function exportTradesCsv(trades: TradeRecord[], filenamePrefix: string): 
       : t.category === 'missed'
         ? 'NON PRESO'
         : 'ESEGUITO',
+    t.category === 'live' || t.category === 'missed'
+      ? normalizeExistingAccountId(t.accountId)
+      : '',
     t.riskPct.toFixed(2),
     t.entryPrice ?? '',
     t.slPrice ?? '',
     t.tpPrice ?? '',
+    t.targetRR ?? '',
     t.outcome,
     t.netR.toFixed(2),
     t.rrMax ?? '',
     t.netReturnPct.toFixed(2),
+    t.outperformanceDeltaR ?? '',
+    t.executionClassification ?? '',
     t.category === 'missed' ? (t.missedReason ?? '') : '',
     t.notes ?? '',
     t.tradingViewUrl ?? '',
@@ -2075,9 +2239,23 @@ function normalizeRestoredTrade(
   const netR = roundTo(netRNum, 2);
   const riskPct = riskNum >= 0 ? riskNum : 1;
 
+  const accountId =
+    category === 'live' || category === 'missed'
+      ? normalizeExistingAccountId(raw.accountId)
+      : undefined;
+
+  const outperfDelta = toFiniteOrNull(raw.outperformanceDeltaR);
+  const execClass: ExecutionClassification | undefined =
+    raw.executionClassification === 'outperformance' ||
+    raw.executionClassification === 'aligned' ||
+    raw.executionClassification === 'error'
+      ? raw.executionClassification
+      : undefined;
+
   return runRowCalculationEngine({
     id: typeof raw.id === 'string' && raw.id ? raw.id : generateTradeId(category.slice(0, 2)),
     category,
+    ...(accountId ? { accountId } : {}),
     date,
     day: typeof raw.day === 'string' ? raw.day : undefined,
     session: typeof raw.session === 'string' ? raw.session : undefined,
@@ -2092,10 +2270,13 @@ function normalizeRestoredTrade(
     entryPrice: toFiniteOrNull(raw.entryPrice),
     slPrice: toFiniteOrNull(raw.slPrice),
     tpPrice: toFiniteOrNull(raw.tpPrice),
+    targetRR: toFiniteOrNull(raw.targetRR),
     outcome,
     netR,
     rrMax: toFiniteOrNull(raw.rrMax),
     netReturnPct: roundTo(netR * riskPct, 2),
+    executionClassification: execClass,
+    outperformanceDeltaR: outperfDelta !== null ? roundTo(outperfDelta, 2) : null,
     missedReason:
       category === 'missed'
         ? String(raw.missedReason ?? '').trim() || MISSED_REASONS[0]

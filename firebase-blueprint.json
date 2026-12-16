@@ -73,6 +73,11 @@
           "type": "string",
           "maxLength": 32
         },
+        "selectedAccountId": {
+          "type": "string",
+          "enum": ["prop-100k-phase1", "prop-25k-fundednext-archived", "all"],
+          "maxLength": 40
+        },
         "activePortfolioAssets": {
           "type": "array",
           "description": "Selected Backtest assets active in Dashboard comparisons."
@@ -126,6 +131,12 @@
           "type": "string",
           "enum": ["backtest", "live"],
           "description": "Journal bucket separating backtest and executed live journal."
+        },
+        "accountId": {
+          "type": "string",
+          "enum": ["prop-100k-phase1", "prop-25k-fundednext-archived"],
+          "maxLength": 40,
+          "description": "Prop/trading account identifier for Journal Reale entries."
         },
         "date": {
           "type": "string",
@@ -206,6 +217,14 @@
         "netReturnPct": {
           "type": "number"
         },
+        "executionClassification": {
+          "type": "string",
+          "enum": ["aligned", "outperformance", "error"],
+          "maxLength": 24
+        },
+        "outperformanceDeltaR": {
+          "type": "number"
+        },
         "missedReason": {
           "type": "string",
           "maxLength": 80
@@ -277,6 +296,12 @@
           "type": "string",
           "enum": ["missed"],
           "description": "Strictly isolated missed-trade category."
+        },
+        "accountId": {
+          "type": "string",
+          "enum": ["prop-100k-phase1", "prop-25k-fundednext-archived"],
+          "maxLength": 40,
+          "description": "Prop/trading account identifier for Trade Non Presi entries."
         },
         "date": {
           "type": "string",
@@ -355,6 +380,14 @@
           "type": "number"
         },
         "netReturnPct": {
+          "type": "number"
+        },
+        "executionClassification": {
+          "type": "string",
+          "enum": ["aligned", "outperformance", "error"],
+          "maxLength": 24
+        },
+        "outperformanceDeltaR": {
           "type": "number"
         },
         "missedReason": {

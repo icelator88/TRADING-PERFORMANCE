@@ -462,21 +462,29 @@ export function computeDisciplineMetrics(params: {
     const mistakeFlags = detectExplicitMistakeFlags(live);
     mistakeFlags.forEach((f) => pairTags.add(f));
 
+    const isPositiveOutperformance =
+      normBias(bt.bias) === normBias(live.bias) &&
+      bt.netR > 0 &&
+      (live.outcome === 'TP' || live.outcome === 'PARZIALE') &&
+      roundTo(live.netR - bt.netR, 2) > 0;
+
     let hasDiscrepancy = false;
     if (normBias(bt.bias) !== normBias(live.bias)) {
       hasDiscrepancy = true;
       pairTags.add('Direzione Errata');
     }
 
-    if (bt.outcome === 'TP' && (live.outcome === 'STOP LOSS' || live.outcome === 'BE')) {
-      hasDiscrepancy = true;
-      pairTags.add('Esito Peggiore vs BT (TP→SL/BE)');
-    } else if (bt.outcome === 'BE' && live.outcome === 'STOP LOSS') {
-      hasDiscrepancy = true;
-      pairTags.add('Esito Peggiore vs BT (BE→SL)');
-    } else if (bt.outcome === 'UNFILLED' && live.outcome !== 'UNFILLED') {
-      hasDiscrepancy = true;
-      pairTags.add('Trade Extra (BT Unfilled)');
+    if (!isPositiveOutperformance) {
+      if (bt.outcome === 'TP' && (live.outcome === 'STOP LOSS' || live.outcome === 'BE')) {
+        hasDiscrepancy = true;
+        pairTags.add('Esito Peggiore vs BT (TP→SL/BE)');
+      } else if (bt.outcome === 'BE' && live.outcome === 'STOP LOSS') {
+        hasDiscrepancy = true;
+        pairTags.add('Esito Peggiore vs BT (BE→SL)');
+      } else if (bt.outcome === 'UNFILLED' && live.outcome !== 'UNFILLED') {
+        hasDiscrepancy = true;
+        pairTags.add('Trade Extra (BT Unfilled)');
+      }
     }
 
     if (mistakeFlags.length > 0) noteDeviationsCount += 1;

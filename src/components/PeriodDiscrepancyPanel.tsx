@@ -1,12 +1,14 @@
 import { memo, useMemo, useState, type KeyboardEvent } from 'react';
 import { Check, ExternalLink, Filter, Pencil, X } from 'lucide-react';
-import type {
-  BiasType,
-  Language,
-  OutcomeType,
-  PnlDistributionMode,
-  TradeCategory,
-  TradeRecord,
+import {
+  type AccountId,
+  type BiasType,
+  DEFAULT_ACTIVE_ACCOUNT_ID,
+  type Language,
+  type OutcomeType,
+  type PnlDistributionMode,
+  type TradeCategory,
+  type TradeRecord,
 } from '../types/trading';
 import { isConsciousSkipTrade, isPausaLavoroTrade } from '../utils/aiDisciplineCoach';
 import {
@@ -23,6 +25,8 @@ interface PeriodDiscrepancyPanelProps {
   pnlMode: PnlDistributionMode;
   selectedPeriod: string | null;
   periodLabel: string | null;
+  defaultAccountId?: AccountId;
+  forceCutoffDate?: string | null;
   liveStartDateByAsset?: Map<string, string>;
   backtestTrades: TradeRecord[];
   liveTrades: TradeRecord[];
@@ -34,6 +38,7 @@ type DiscrepancyKind =
   | 'mancato'
   | 'fuori_piano'
   | 'esito_diverso'
+  | 'outperformance'
   | 'allineato'
   | 'skip_consapevole'
   | 'unfilled';
@@ -49,6 +54,7 @@ interface PeriodComparisonRow {
   btTrade: TradeRecord | null;
   liveTrade: TradeRecord | null;
   discrepancyKind: DiscrepancyKind;
+  outperformanceDeltaR?: number | null;
   isDiscrepancy: boolean;
   notes: string;
   btUrl: string | null;
@@ -127,6 +133,8 @@ export const PeriodDiscrepancyPanel = memo(function PeriodDiscrepancyPanel({
   pnlMode,
   selectedPeriod,
   periodLabel,
+  defaultAccountId = DEFAULT_ACTIVE_ACCOUNT_ID,
+  forceCutoffDate = null,
   liveStartDateByAsset,
   backtestTrades,
   liveTrades,
@@ -250,6 +258,7 @@ export const PeriodDiscrepancyPanel = memo(function PeriodDiscrepancyPanel({
             ...row.btTrade,
             id: generateTradeId('li'),
             category: 'live',
+            accountId: defaultAccountId,
             isMissed: false,
             bias: draftBias,
             outcome: draftOutcome,
@@ -305,8 +314,21 @@ export const PeriodDiscrepancyPanel = memo(function PeriodDiscrepancyPanel({
 
     if (row.btTrade && (row.liveTrade || draftOutcome !== '')) {
       const effectiveLiveOutcome = (draftOutcome || row.liveTrade?.outcome || 'BE') as OutcomeType;
-      const outcomeDiffers = row.btTrade.outcome !== effectiveLiveOutcome;
+      const parsedDraftR = Number(draftNetR);
+      const effectiveLiveNetR =
+        draftOutcome === 'BE' || draftOutcome === 'UNFILLED'
+          ? 0
+          : Number.isFinite(parsedDraftR)
+            ? parsedDraftR
+            : (row.liveTrade?.netR ?? 0);
       const biasDiffers = normBias(row.btTrade.bias) !== normBias(draftBias);
+      const isPositiveOutperformance =
+        !biasDiffers &&
+        row.btTrade.netR > 0 &&
+        (effectiveLiveOutcome === 'TP' || effectiveLiveOutcome === 'PARZIALE') &&
+        roundTo(effectiveLiveNetR - row.btTrade.netR, 2) > 0;
+      if (isPositiveOutperformance) return 'outperformance';
+      const outcomeDiffers = row.btTrade.outcome !== effectiveLiveOutcome;
       return outcomeDiffers || biasDiffers ? 'esito_diverso' : 'allineato';
     }
 
@@ -373,6 +395,9 @@ export const PeriodDiscrepancyPanel = memo(function PeriodDiscrepancyPanel({
     const periodBt = backtestTrades
       .filter((tr) => {
         if (!matchesPeriod(tr.date)) return false;
+        if (forceCutoffDate) {
+          return /^\d{4}-\d{2}-\d{2}$/.test(tr.date) && tr.date >= forceCutoffDate;
+        }
         if (effectiveStartByAsset.size === 0) return false;
         const assetStart = effectiveStartByAsset.get(normAsset(tr.asset));
         if (!assetStart) return false;
@@ -450,13 +475,23 @@ export const PeriodDiscrepancyPanel = memo(function PeriodDiscrepancyPanel({
       const hasSkip = isConsciousSkipTrade(bt) || isConsciousSkipTrade(live);
       const outcomeDiffers = bt.outcome !== live.outcome;
       const biasDiffers = normBias(bt.bias) !== normBias(live.bias);
-      const isDiscrepancy = !hasSkip && (outcomeDiffers || biasDiffers);
+      const outperfDelta =
+        !biasDiffers &&
+        bt.netR > 0 &&
+        (live.outcome === 'TP' || live.outcome === 'PARZIALE')
+          ? roundTo(live.netR - bt.netR, 2)
+          : 0;
+      const isPositiveOutperformance = !hasSkip && outperfDelta > 0;
+      const isDiscrepancy =
+        !hasSkip && !isPositiveOutperformance && (outcomeDiffers || biasDiffers);
 
       const discrepancyKind: DiscrepancyKind = hasSkip
         ? 'skip_consapevole'
-        : isDiscrepancy
-          ? 'esito_diverso'
-          : 'allineato';
+        : isPositiveOutperformance
+          ? 'outperformance'
+          : isDiscrepancy
+            ? 'esito_diverso'
+            : 'allineato';
 
       const noteParts = [live.notes?.trim(), bt.notes?.trim()].filter(
         (v, idx, arr): v is string => Boolean(v) && arr.indexOf(v) === idx,
@@ -473,6 +508,7 @@ export const PeriodDiscrepancyPanel = memo(function PeriodDiscrepancyPanel({
         btTrade: bt,
         liveTrade: live,
         discrepancyKind,
+        outperformanceDeltaR: isPositiveOutperformance ? outperfDelta : null,
         isDiscrepancy,
         notes: noteParts.join(' · '),
         btUrl: safeTradingViewUrl(bt.tradingViewUrl),
@@ -579,17 +615,21 @@ export const PeriodDiscrepancyPanel = memo(function PeriodDiscrepancyPanel({
         mancato: discRows.filter((r) => r.discrepancyKind === 'mancato').length,
         fuoriPiano: discRows.filter((r) => r.discrepancyKind === 'fuori_piano').length,
         esitoDiverso: discRows.filter((r) => r.discrepancyKind === 'esito_diverso').length,
-        allineato: rows.filter((r) => r.discrepancyKind === 'allineato').length,
+        allineato: rows.filter(
+          (r) =>
+            r.discrepancyKind === 'allineato' ||
+            r.discrepancyKind === 'outperformance',
+        ).length,
       },
       periodBtNetR: Math.round(btSum * 100) / 100,
       periodLiveNetR: Math.round(liveSum * 100) / 100,
     };
-  }, [selectedPeriod, pnlMode, liveStartDateByAsset, backtestTrades, liveTrades, missedTrades]);
+  }, [selectedPeriod, pnlMode, forceCutoffDate, liveStartDateByAsset, backtestTrades, liveTrades, missedTrades]);
 
   const displayedRows = filterMode === 'discrepancies' ? discrepancyRows : allRows;
   const periodDeltaR = Math.round((periodLiveNetR - periodBtNetR) * 100) / 100;
 
-  const renderBadgeByKind = (kind: DiscrepancyKind) => {
+  const renderBadgeByKind = (kind: DiscrepancyKind, outperformanceDeltaR?: number | null) => {
     switch (kind) {
       case 'mancato':
         return (
@@ -607,6 +647,15 @@ export const PeriodDiscrepancyPanel = memo(function PeriodDiscrepancyPanel({
         return (
           <span className="inline-flex items-center rounded border border-rose-500/40 bg-rose-500/15 px-2 py-0.5 font-mono text-[10px] font-semibold text-rose-300 whitespace-nowrap">
             {lang === 'en' ? 'Outcome Diff' : 'Esito Diverso'}
+          </span>
+        );
+      case 'outperformance':
+        return (
+          <span className="inline-flex items-center rounded border border-emerald-500/45 bg-emerald-500/15 px-2 py-0.5 font-mono text-[10px] font-semibold text-emerald-300 whitespace-nowrap">
+            {lang === 'en' ? 'Outperformance' : 'Sovraperformance'}
+            {typeof outperformanceDeltaR === 'number' && outperformanceDeltaR > 0
+              ? ` +${outperformanceDeltaR.toFixed(2)} R`
+              : ''}
           </span>
         );
       case 'skip_consapevole':
@@ -914,7 +963,12 @@ export const PeriodDiscrepancyPanel = memo(function PeriodDiscrepancyPanel({
 
                     {/* Scostamento */}
                     <td className="px-3.5 py-2.5 whitespace-nowrap">
-                      {renderBadgeByKind(badgeKind)}
+                      {renderBadgeByKind(
+                        badgeKind,
+                        isEditing && badgeKind === 'outperformance' && row.btTrade
+                          ? roundTo(Number(draftNetR) - row.btTrade.netR, 2)
+                          : row.outperformanceDeltaR,
+                      )}
                     </td>
 
                     {/* Note */}
