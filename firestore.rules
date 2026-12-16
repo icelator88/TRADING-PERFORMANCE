@@ -194,7 +194,7 @@ service cloud.firestore {
         && (!('executionClassification' in data) || (
           data.executionClassification is string
           && data.executionClassification.size() <= 24
-          && data.executionClassification in ['aligned', 'outperformance', 'error']
+          && data.executionClassification in ['aligned', 'outperformance', 'feed_variance', 'error']
         ))
         && (!('extraColumns' in data) || (data.extraColumns is map && data.extraColumns.size() <= 20));
     }
@@ -275,7 +275,7 @@ service cloud.firestore {
         && (!('executionClassification' in data) || (
           data.executionClassification is string
           && data.executionClassification.size() <= 24
-          && data.executionClassification in ['aligned', 'outperformance', 'error']
+          && data.executionClassification in ['aligned', 'outperformance', 'feed_variance', 'error']
         ))
         && (!('extraColumns' in data) || (data.extraColumns is map && data.extraColumns.size() <= 20));
     }

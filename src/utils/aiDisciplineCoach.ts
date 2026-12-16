@@ -458,6 +458,19 @@ export function computeDisciplineMetrics(params: {
       return;
     }
 
+    if (live.executionClassification === 'feed_variance') {
+      events.push({
+        id: live.id,
+        date: live.date,
+        entryTime: live.entryTime ?? '',
+        category: 'live',
+        isError: false,
+        isConsciousSkip: false,
+        createdAt: live.createdAt,
+      });
+      return;
+    }
+
     const pairTags = new Set<string>();
     const mistakeFlags = detectExplicitMistakeFlags(live);
     mistakeFlags.forEach((f) => pairTags.add(f));
@@ -516,6 +529,19 @@ export function computeDisciplineMetrics(params: {
         category: 'live',
         isError: false,
         isConsciousSkip: true,
+        createdAt: live.createdAt,
+      });
+      return;
+    }
+
+    if (live.executionClassification === 'feed_variance') {
+      events.push({
+        id: live.id,
+        date: live.date,
+        entryTime: live.entryTime ?? '',
+        category: 'live',
+        isError: false,
+        isConsciousSkip: false,
         createdAt: live.createdAt,
       });
       return;
@@ -845,7 +871,7 @@ export function buildDisciplineCoachPrompt(input: AiCoachAnalysisInput): string 
     .slice(-12)
     .map(
       (tr) =>
-        `- [LIVE] ${tr.date} | ${tr.asset} | ${tr.setup} (${tr.bias}) | ${tr.outcome} (${formatR(
+        `- [LIVE]${tr.executionClassification === 'feed_variance' ? ' [FEED VARIANCE (PROP FILL)]' : ''} ${tr.date} | ${tr.asset} | ${tr.setup} (${tr.bias}) | ${tr.outcome} (${formatR(
           tr.netR,
         )})${tr.notes?.trim() ? ` | NOTE: "${tr.notes.trim()}"` : ''}`,
     );
@@ -869,7 +895,7 @@ export function buildDisciplineCoachPrompt(input: AiCoachAnalysisInput): string 
         : 'Tutto lo Storico Backtest'
     }`,
     '',
-    'REGOLA DI ESCLUSIONE RIGIDA: Gli skip consapevoli (CONSAPEVOLE, NON PRESO CONSAPEVOLE, PAUSA LAVORO, FESTIVO) sono già stati esclusi e NON vanno mai trattati come errori.',
+    'REGOLA DI ESCLUSIONE RIGIDA: Gli skip consapevoli (CONSAPEVOLE, NON PRESO CONSAPEVOLE, PAUSA LAVORO, FESTIVO) e i trade classificati come Feed Variance (Prop Fill) NON vanno mai trattati come errori umani di esecuzione.',
     '',
     'METRICHE DISCIPLINA CALCOLATE (SOLO ERRORI REALI NON FORZATI):',
     `- Mechanical Adherence Score: ${metrics.adherenceScore}/100 (${metrics.emoji})`,

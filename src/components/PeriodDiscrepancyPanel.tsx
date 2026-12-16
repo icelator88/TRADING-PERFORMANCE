@@ -4,6 +4,7 @@ import {
   type AccountId,
   type BiasType,
   DEFAULT_ACTIVE_ACCOUNT_ID,
+  type ExecutionClassification,
   type Language,
   type OutcomeType,
   type PnlDistributionMode,
@@ -39,6 +40,7 @@ type DiscrepancyKind =
   | 'fuori_piano'
   | 'esito_diverso'
   | 'outperformance'
+  | 'feed_variance'
   | 'allineato'
   | 'skip_consapevole'
   | 'unfilled';
@@ -146,6 +148,7 @@ export const PeriodDiscrepancyPanel = memo(function PeriodDiscrepancyPanel({
   const [draftBias, setDraftBias] = useState<BiasType>('LONG');
   const [draftOutcome, setDraftOutcome] = useState<OutcomeType | ''>('');
   const [draftNetR, setDraftNetR] = useState<string>('0');
+  const [draftFeedVariance, setDraftFeedVariance] = useState<boolean>(false);
   const [draftNotes, setDraftNotes] = useState<string>('');
   const [draftUrl, setDraftUrl] = useState<string>('');
   const [savingRowKey, setSavingRowKey] = useState<string | null>(null);
@@ -162,11 +165,13 @@ export const PeriodDiscrepancyPanel = memo(function PeriodDiscrepancyPanel({
     if (row.liveTrade) {
       setDraftOutcome(row.liveTrade.outcome);
       setDraftNetR(String(row.liveTrade.netR));
+      setDraftFeedVariance(row.liveTrade.executionClassification === 'feed_variance');
       setDraftNotes(row.liveTrade.notes ?? '');
       setDraftUrl(row.liveTrade.tradingViewUrl ?? row.btTrade?.tradingViewUrl ?? '');
     } else {
       setDraftOutcome('');
       setDraftNetR('0');
+      setDraftFeedVariance(false);
       setDraftNotes(row.notes ?? '');
       setDraftUrl(row.btTrade?.tradingViewUrl ?? '');
     }
@@ -239,12 +244,18 @@ export const PeriodDiscrepancyPanel = memo(function PeriodDiscrepancyPanel({
           ? row.liveTrade.riskPct
           : 1;
         const nextOutcome = (draftOutcome || row.liveTrade.outcome) as OutcomeType;
+        const nextExecutionClassification: ExecutionClassification | undefined = draftFeedVariance
+          ? 'feed_variance'
+          : row.liveTrade.executionClassification === 'feed_variance'
+            ? undefined
+            : row.liveTrade.executionClassification;
         const updatedLive: TradeRecord = {
           ...row.liveTrade,
           bias: draftBias,
           outcome: nextOutcome,
           netR: cleanNetR,
           netReturnPct: roundTo(cleanNetR * riskPct, 2),
+          executionClassification: nextExecutionClassification,
           notes: trimmedNotes,
           tradingViewUrl: trimmedUrl,
         };
@@ -264,6 +275,7 @@ export const PeriodDiscrepancyPanel = memo(function PeriodDiscrepancyPanel({
             outcome: draftOutcome,
             netR: cleanNetR,
             netReturnPct: roundTo(cleanNetR * riskPct, 2),
+            executionClassification: draftFeedVariance ? 'feed_variance' : undefined,
             notes: trimmedNotes,
             tradingViewUrl: trimmedUrl,
             createdAt: Date.now(),
@@ -311,6 +323,9 @@ export const PeriodDiscrepancyPanel = memo(function PeriodDiscrepancyPanel({
       });
 
     if (simulatedHasSkip) return 'skip_consapevole';
+    if (draftFeedVariance && (row.liveTrade !== null || draftOutcome !== '')) {
+      return 'feed_variance';
+    }
 
     if (row.btTrade && (row.liveTrade || draftOutcome !== '')) {
       const effectiveLiveOutcome = (draftOutcome || row.liveTrade?.outcome || 'BE') as OutcomeType;
@@ -473,6 +488,7 @@ export const PeriodDiscrepancyPanel = memo(function PeriodDiscrepancyPanel({
     // Build rows for matched pairs
     pairList.forEach(({ bt, live }) => {
       const hasSkip = isConsciousSkipTrade(bt) || isConsciousSkipTrade(live);
+      const isFeedVariance = !hasSkip && live.executionClassification === 'feed_variance';
       const outcomeDiffers = bt.outcome !== live.outcome;
       const biasDiffers = normBias(bt.bias) !== normBias(live.bias);
       const outperfDelta =
@@ -481,17 +497,19 @@ export const PeriodDiscrepancyPanel = memo(function PeriodDiscrepancyPanel({
         (live.outcome === 'TP' || live.outcome === 'PARZIALE')
           ? roundTo(live.netR - bt.netR, 2)
           : 0;
-      const isPositiveOutperformance = !hasSkip && outperfDelta > 0;
+      const isPositiveOutperformance = !hasSkip && !isFeedVariance && outperfDelta > 0;
       const isDiscrepancy =
-        !hasSkip && !isPositiveOutperformance && (outcomeDiffers || biasDiffers);
+        !hasSkip && !isFeedVariance && !isPositiveOutperformance && (outcomeDiffers || biasDiffers);
 
       const discrepancyKind: DiscrepancyKind = hasSkip
         ? 'skip_consapevole'
-        : isPositiveOutperformance
-          ? 'outperformance'
-          : isDiscrepancy
-            ? 'esito_diverso'
-            : 'allineato';
+        : isFeedVariance
+          ? 'feed_variance'
+          : isPositiveOutperformance
+            ? 'outperformance'
+            : isDiscrepancy
+              ? 'esito_diverso'
+              : 'allineato';
 
       const noteParts = [live.notes?.trim(), bt.notes?.trim()].filter(
         (v, idx, arr): v is string => Boolean(v) && arr.indexOf(v) === idx,
@@ -570,13 +588,16 @@ export const PeriodDiscrepancyPanel = memo(function PeriodDiscrepancyPanel({
       if (matchedLiveIds.has(live.id)) return;
 
       const isConscious = isConsciousSkipTrade(live);
+      const isFeedVariance = !isConscious && live.executionClassification === 'feed_variance';
       const isUnfilled = live.outcome === 'UNFILLED';
 
       const discrepancyKind: DiscrepancyKind = isConscious
         ? 'skip_consapevole'
-        : isUnfilled
-          ? 'unfilled'
-          : 'fuori_piano';
+        : isFeedVariance
+          ? 'feed_variance'
+          : isUnfilled
+            ? 'unfilled'
+            : 'fuori_piano';
 
       rows.push({
         rowKey: `live_${live.id}`,
@@ -589,7 +610,7 @@ export const PeriodDiscrepancyPanel = memo(function PeriodDiscrepancyPanel({
         btTrade: null,
         liveTrade: live,
         discrepancyKind,
-        isDiscrepancy: !isConscious && !isUnfilled,
+        isDiscrepancy: !isConscious && !isFeedVariance && !isUnfilled,
         notes: live.notes?.trim() || '',
         btUrl: null,
         liveUrl: safeTradingViewUrl(live.tradingViewUrl),
@@ -656,6 +677,12 @@ export const PeriodDiscrepancyPanel = memo(function PeriodDiscrepancyPanel({
             {typeof outperformanceDeltaR === 'number' && outperformanceDeltaR > 0
               ? ` +${outperformanceDeltaR.toFixed(2)} R`
               : ''}
+          </span>
+        );
+      case 'feed_variance':
+        return (
+          <span className="inline-flex items-center rounded border border-slate-500/40 bg-slate-500/15 px-2 py-0.5 font-mono text-[10px] font-medium text-slate-300 whitespace-nowrap">
+            Feed Variance
           </span>
         );
       case 'skip_consapevole':
@@ -915,45 +942,58 @@ export const PeriodDiscrepancyPanel = memo(function PeriodDiscrepancyPanel({
                     {/* Esito Journal Reale (R) */}
                     <td className="px-3.5 py-2.5 whitespace-nowrap">
                       {isEditing ? (
-                        <div className="inline-flex items-center gap-1.5">
-                          <select
-                            aria-label="Esito Journal Reale"
-                            value={draftOutcome}
-                            onChange={(e) =>
-                              handleOutcomeDraftChange(
-                                e.target.value as OutcomeType | '',
-                                row,
-                              )
-                            }
-                            onKeyDown={(e) => handleEditKeyDown(e, row)}
-                            className="rounded border border-[#263042] bg-[#0B0E14] px-2 py-1 font-mono text-xs text-slate-100 focus:border-sky-500 focus:outline-none"
-                          >
-                            {row.liveTrade === null ? (
-                              <option value="">— Non eseguito —</option>
-                            ) : null}
-                            <option value="TP">TP</option>
-                            <option value="PARZIALE">PARZIALE</option>
-                            <option value="STOP LOSS">STOP LOSS</option>
-                            <option value="BE">BE</option>
-                            <option value="UNFILLED">UNFILLED</option>
-                          </select>
-                          {draftOutcome !== '' ? (
-                            <input
-                              type="number"
-                              step="0.01"
-                              aria-label="R netto Journal Reale"
-                              value={
-                                draftOutcome === 'BE' || draftOutcome === 'UNFILLED'
-                                  ? '0'
-                                  : draftNetR
+                        <div className="flex flex-col items-start gap-1">
+                          <div className="inline-flex items-center gap-1.5">
+                            <select
+                              aria-label="Esito Journal Reale"
+                              value={draftOutcome}
+                              onChange={(e) =>
+                                handleOutcomeDraftChange(
+                                  e.target.value as OutcomeType | '',
+                                  row,
+                                )
                               }
-                              disabled={
-                                draftOutcome === 'BE' || draftOutcome === 'UNFILLED'
-                              }
-                              onChange={(e) => setDraftNetR(e.target.value)}
                               onKeyDown={(e) => handleEditKeyDown(e, row)}
-                              className="w-16 rounded border border-[#263042] bg-[#0B0E14] px-1.5 py-1 text-right font-mono text-xs text-slate-100 tabular-nums focus:border-sky-500 focus:outline-none disabled:opacity-50"
-                            />
+                              className="rounded border border-[#263042] bg-[#0B0E14] px-2 py-1 font-mono text-xs text-slate-100 focus:border-sky-500 focus:outline-none"
+                            >
+                              {row.liveTrade === null ? (
+                                <option value="">— Non eseguito —</option>
+                              ) : null}
+                              <option value="TP">TP</option>
+                              <option value="PARZIALE">PARZIALE</option>
+                              <option value="STOP LOSS">STOP LOSS</option>
+                              <option value="BE">BE</option>
+                              <option value="UNFILLED">UNFILLED</option>
+                            </select>
+                            {draftOutcome !== '' ? (
+                              <input
+                                type="number"
+                                step="0.01"
+                                aria-label="R netto Journal Reale"
+                                value={
+                                  draftOutcome === 'BE' || draftOutcome === 'UNFILLED'
+                                    ? '0'
+                                    : draftNetR
+                                }
+                                disabled={
+                                  draftOutcome === 'BE' || draftOutcome === 'UNFILLED'
+                                }
+                                onChange={(e) => setDraftNetR(e.target.value)}
+                                onKeyDown={(e) => handleEditKeyDown(e, row)}
+                                className="w-16 rounded border border-[#263042] bg-[#0B0E14] px-1.5 py-1 text-right font-mono text-xs text-slate-100 tabular-nums focus:border-sky-500 focus:outline-none disabled:opacity-50"
+                              />
+                            ) : null}
+                          </div>
+                          {draftOutcome !== '' || row.liveTrade !== null ? (
+                            <label className="inline-flex cursor-pointer items-center gap-1.5 text-[10px] text-slate-300">
+                              <input
+                                type="checkbox"
+                                checked={draftFeedVariance}
+                                onChange={(e) => setDraftFeedVariance(e.target.checked)}
+                                className="h-3 w-3 rounded border-[#263042] bg-[#0B0E14] accent-slate-400"
+                              />
+                              <span>Feed Variance (Prop Fill)</span>
+                            </label>
                           ) : null}
                         </div>
                       ) : (

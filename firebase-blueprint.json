@@ -219,7 +219,7 @@
         },
         "executionClassification": {
           "type": "string",
-          "enum": ["aligned", "outperformance", "error"],
+          "enum": ["aligned", "outperformance", "feed_variance", "error"],
           "maxLength": 24
         },
         "outperformanceDeltaR": {
@@ -384,7 +384,7 @@
         },
         "executionClassification": {
           "type": "string",
-          "enum": ["aligned", "outperformance", "error"],
+          "enum": ["aligned", "outperformance", "feed_variance", "error"],
           "maxLength": 24
         },
         "outperformanceDeltaR": {

@@ -8,6 +8,7 @@ import {
   type ExecutionClassification,
   type MappingField,
   MISSED_REASONS,
+  normalizeExecutionClassification,
   normalizeExistingAccountId,
   type OutcomeType,
   type ParsedSheetData,
@@ -1969,15 +1970,9 @@ export function buildTradesFromSheet(
     );
     const execClassRaw = String(
       fieldValues.executionClassification ?? rawRow['CLASSIFICAZIONE ESECUZIONE'] ?? '',
-    )
-      .trim()
-      .toLowerCase();
+    );
     const executionClassification: ExecutionClassification | undefined =
-      execClassRaw === 'outperformance' ||
-      execClassRaw === 'aligned' ||
-      execClassRaw === 'error'
-        ? (execClassRaw as ExecutionClassification)
-        : undefined;
+      normalizeExecutionClassification(execClassRaw);
 
     const outcome =
       targetCategory === 'backtest'
@@ -2246,11 +2241,7 @@ function normalizeRestoredTrade(
 
   const outperfDelta = toFiniteOrNull(raw.outperformanceDeltaR);
   const execClass: ExecutionClassification | undefined =
-    raw.executionClassification === 'outperformance' ||
-    raw.executionClassification === 'aligned' ||
-    raw.executionClassification === 'error'
-      ? raw.executionClassification
-      : undefined;
+    normalizeExecutionClassification(raw.executionClassification);
 
   return runRowCalculationEngine({
     id: typeof raw.id === 'string' && raw.id ? raw.id : generateTradeId(category.slice(0, 2)),

@@ -8,7 +8,28 @@ export type AccountId = 'prop-100k-phase1' | 'prop-25k-fundednext-archived';
 
 export type SelectedAccountId = AccountId | 'all';
 
-export type ExecutionClassification = 'aligned' | 'outperformance' | 'error';
+export type ExecutionClassification =
+  | 'aligned'
+  | 'outperformance'
+  | 'feed_variance'
+  | 'error';
+
+export function normalizeExecutionClassification(
+  raw: unknown,
+): ExecutionClassification | undefined {
+  const val = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  if (val === 'aligned') return 'aligned';
+  if (val === 'outperformance') return 'outperformance';
+  if (
+    val === 'feed_variance' ||
+    val === 'feed variance' ||
+    val === 'feed variance (prop fill)'
+  ) {
+    return 'feed_variance';
+  }
+  if (val === 'error') return 'error';
+  return undefined;
+}
 
 export interface TradingAccountConfig {
   id: AccountId;

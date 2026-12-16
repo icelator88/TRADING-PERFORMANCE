@@ -501,6 +501,14 @@ export const TradeTable = memo(function TradeTable({
                   >
                     <span className="inline-flex items-center justify-end gap-1.5">
                       <span>{formatR(trade.netR)}</span>
+                      {category === 'live' && trade.executionClassification === 'feed_variance' ? (
+                        <span
+                          title="Feed Variance (Prop Fill)"
+                          className="rounded border border-slate-500/40 bg-slate-500/15 px-1.5 py-0.5 text-[10px] font-medium text-slate-300"
+                        >
+                          Feed Variance
+                        </span>
+                      ) : null}
                       {positiveDeltaR !== null && positiveDeltaR > 0 ? (
                         <span
                           title={

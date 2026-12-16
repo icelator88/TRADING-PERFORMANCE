@@ -27,6 +27,7 @@ import type {
 } from '../types/trading';
 import {
   ARCHIVED_ACCOUNT_ID,
+  normalizeExecutionClassification,
   normalizeExistingAccountId,
   normalizeSelectedAccountId,
 } from '../types/trading';
@@ -380,12 +381,11 @@ function buildTradePayload(
     payload.accountId = deleteField();
   }
 
-  if (
-    trade.executionClassification === 'aligned' ||
-    trade.executionClassification === 'outperformance' ||
-    trade.executionClassification === 'error'
-  ) {
-    payload.executionClassification = trade.executionClassification;
+  const safeExecutionClassification = normalizeExecutionClassification(
+    trade.executionClassification,
+  );
+  if (safeExecutionClassification) {
+    payload.executionClassification = safeExecutionClassification;
   } else if (mode === 'update') {
     payload.executionClassification = deleteField();
   }
@@ -420,11 +420,7 @@ function docToTradeRecord(
       ? normalizeExistingAccountId(data.accountId)
       : undefined;
   const executionClassification: ExecutionClassification | undefined =
-    data.executionClassification === 'aligned' ||
-    data.executionClassification === 'outperformance' ||
-    data.executionClassification === 'error'
-      ? data.executionClassification
-      : undefined;
+    normalizeExecutionClassification(data.executionClassification);
 
   const base: TradeRecord = {
     id: typeof data.id === 'string' && data.id ? data.id : docId,

@@ -5,6 +5,7 @@ import {
   type BiasType,
   COMPACT_SETUPS,
   DEFAULT_ACTIVE_ACCOUNT_ID,
+  type ExecutionClassification,
   MISSED_REASONS,
   normalizeExistingAccountId,
   type OutcomeType,
@@ -73,6 +74,9 @@ export function TradeModal({
   const [missedReason, setMissedReason] = useState<string>(MISSED_REASONS[0]);
   const [notes, setNotes] = useState('');
   const [tradingViewUrl, setTradingViewUrl] = useState('');
+  const [executionClassification, setExecutionClassification] = useState<
+    ExecutionClassification | undefined
+  >(undefined);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState('');
 
@@ -99,6 +103,9 @@ export function TradeModal({
       setMissedReason(editingTrade.missedReason || MISSED_REASONS[0]);
       setNotes(editingTrade.notes || '');
       setTradingViewUrl(editingTrade.tradingViewUrl || '');
+      setExecutionClassification(
+        editingTrade.category === 'live' ? editingTrade.executionClassification : undefined,
+      );
     } else {
       setCategory(initialCategory);
       setAccountId(defaultAccountId);
@@ -116,6 +123,7 @@ export function TradeModal({
       setMissedReason(MISSED_REASONS[0]);
       setNotes('');
       setTradingViewUrl('');
+      setExecutionClassification(undefined);
     }
     setSaving(false);
     setSaveError('');
@@ -156,7 +164,7 @@ export function TradeModal({
     netR: Number(netR) || 0,
     rrMax: rrMax ? Number(rrMax) : null,
     netReturnPct: 0,
-    executionClassification: editingTrade?.executionClassification,
+    executionClassification: category === 'live' ? executionClassification : undefined,
     outperformanceDeltaR: editingTrade?.outperformanceDeltaR ?? null,
     missedReason: category === 'missed' ? missedReason : undefined,
     notes,
@@ -176,6 +184,8 @@ export function TradeModal({
       ...previewRecord,
       category: effectiveCategory,
       accountId: effectiveCategory === 'backtest' ? undefined : accountId,
+      executionClassification:
+        effectiveCategory === 'live' ? executionClassification : undefined,
       isMissed: effectiveCategory === 'missed',
       id: editingTrade?.id || generateTradeId(effectiveCategory.slice(0, 2)),
       asset: asset.trim().toUpperCase(),
@@ -243,6 +253,9 @@ export function TradeModal({
                 onChange={(e) => {
                   const nextCat = e.target.value as TradeCategory;
                   setCategory(nextCat);
+                  if (nextCat !== 'live') {
+                    setExecutionClassification(undefined);
+                  }
                   if (nextCat !== 'backtest' && outcome === 'PARZIALE') {
                     setOutcome('BE');
                   }
@@ -297,22 +310,46 @@ export function TradeModal({
           </div>
 
           {category !== 'backtest' ? (
-            <div>
-              <label className="mb-1.5 block font-medium text-slate-300">
-                Conto
-              </label>
-              <select
-                aria-label="Conto"
-                value={accountId}
-                onChange={(e) => setAccountId(e.target.value as AccountId)}
-                className="w-full rounded-md border border-[#263042] bg-[#0B0E14] px-3 py-2 font-mono text-slate-100"
-              >
-                {TRADING_ACCOUNTS.map((acc) => (
-                  <option key={acc.id} value={acc.id}>
-                    {acc.label}
-                  </option>
-                ))}
-              </select>
+            <div className={category === 'live' ? 'grid grid-cols-1 gap-4 sm:grid-cols-2' : ''}>
+              <div>
+                <label className="mb-1.5 block font-medium text-slate-300">
+                  Conto
+                </label>
+                <select
+                  aria-label="Conto"
+                  value={accountId}
+                  onChange={(e) => setAccountId(e.target.value as AccountId)}
+                  className="w-full rounded-md border border-[#263042] bg-[#0B0E14] px-3 py-2 font-mono text-slate-100"
+                >
+                  {TRADING_ACCOUNTS.map((acc) => (
+                    <option key={acc.id} value={acc.id}>
+                      {acc.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              {category === 'live' ? (
+                <div>
+                  <label className="mb-1.5 block font-medium text-slate-300">
+                    Classificazione Esecuzione
+                  </label>
+                  <select
+                    aria-label="Classificazione Esecuzione"
+                    value={executionClassification ?? ''}
+                    onChange={(e) => {
+                      const val = e.target.value as ExecutionClassification | '';
+                      setExecutionClassification(val === '' ? undefined : val);
+                    }}
+                    className="w-full rounded-md border border-[#263042] bg-[#0B0E14] px-3 py-2 font-medium text-slate-100"
+                  >
+                    <option value="">Normale (Esecuzione standard)</option>
+                    <option value="feed_variance">Feed Variance (Prop Fill)</option>
+                    {executionClassification === 'outperformance' ? (
+                      <option value="outperformance">Outperformance (+R)</option>
+                    ) : null}
+                  </select>
+                </div>
+              ) : null}
             </div>
           ) : null}
 

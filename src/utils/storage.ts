@@ -2,6 +2,7 @@ import {
   type ExecutionClassification,
   type Language,
   MISSED_REASONS,
+  normalizeExecutionClassification,
   normalizeExistingAccountId,
   normalizeSelectedAccountId,
   type ProjectionSettings,
@@ -129,11 +130,7 @@ function coerceLegacyTrade(
       ? roundTo(Number(raw.outperformanceDeltaR), 2)
       : null;
   const executionClassification: ExecutionClassification | undefined =
-    raw.executionClassification === 'outperformance' ||
-    raw.executionClassification === 'aligned' ||
-    raw.executionClassification === 'error'
-      ? raw.executionClassification
-      : undefined;
+    normalizeExecutionClassification(raw.executionClassification);
 
   const accountId =
     category === 'live' || category === 'missed'
