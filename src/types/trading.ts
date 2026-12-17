@@ -447,6 +447,8 @@ export interface ProjectionSettings {
   maxTotalDrawdownPct: number;
   historicalMaxDdR: number;
   avgExpectancyR: number;
+  commissionSpreadEnabled: boolean;
+  commissionSpreadPct: 10 | 15;
   executionDragR: number;
   avgTradesPerWeek: number;
   startDate: string; // YYYY-MM-DD

@@ -556,6 +556,8 @@ export function getDefaultProjectionSettings(): ProjectionSettings {
     maxTotalDrawdownPct: 8,
     historicalMaxDdR: 16,
     avgExpectancyR: 0.46,
+    commissionSpreadEnabled: false,
+    commissionSpreadPct: 10,
     executionDragR: 0,
     avgTradesPerWeek: 3.5,
     startDate: todayIsoDate(),
@@ -591,6 +593,9 @@ export function loadProjectionSettings(): ProjectionSettings {
       typeof parsed.fixedRiskOnInitialBase === 'boolean'
         ? parsed.fixedRiskOnInitialBase
         : defaults.fixedRiskOnInitialBase;
+    const commissionSpreadEnabled = parsed.commissionSpreadEnabled === true;
+    const commissionSpreadPct: 10 | 15 =
+      Number(parsed.commissionSpreadPct) === 15 ? 15 : 10;
 
     return {
       dataSourceMode,
@@ -607,6 +612,8 @@ export function loadProjectionSettings(): ProjectionSettings {
       maxTotalDrawdownPct: readNonNeg(parsed.maxTotalDrawdownPct, defaults.maxTotalDrawdownPct),
       historicalMaxDdR: readNonNeg(parsed.historicalMaxDdR, defaults.historicalMaxDdR),
       avgExpectancyR: readSigned(parsed.avgExpectancyR, defaults.avgExpectancyR),
+      commissionSpreadEnabled,
+      commissionSpreadPct,
       executionDragR: readNonNeg(parsed.executionDragR, defaults.executionDragR),
       avgTradesPerWeek: readNonNeg(parsed.avgTradesPerWeek, defaults.avgTradesPerWeek),
       startDate: readIsoDate(parsed.startDate, defaults.startDate),

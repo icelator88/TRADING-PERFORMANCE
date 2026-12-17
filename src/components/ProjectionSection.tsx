@@ -260,6 +260,8 @@ export const ProjectionSection = memo(function ProjectionSection({
       | 'dataSourceMode'
       | 'dashboardIncludeUf'
       | 'fixedRiskOnInitialBase'
+      | 'commissionSpreadEnabled'
+      | 'commissionSpreadPct'
     >,
     rawValue: string,
     allowNegative = false,
@@ -347,7 +349,13 @@ export const ProjectionSection = memo(function ProjectionSection({
     const phase2TargetPct = Math.max(0, settings.phase2TargetPct);
     const maxTotalDrawdownPct = Math.max(0, settings.maxTotalDrawdownPct);
     const historicalMaxDdR = Math.max(0, effectiveHistoricalMaxDdR);
-    const avgExpectancyR = effectiveExpectancyR;
+    const feeFactor = settings.commissionSpreadEnabled
+      ? 1 - settings.commissionSpreadPct / 100
+      : 1;
+    const avgExpectancyR =
+      effectiveExpectancyR > 0
+        ? effectiveExpectancyR * feeFactor
+        : effectiveExpectancyR;
     const executionDragR = Math.max(0, settings.executionDragR);
     const avgTradesPerWeek = Math.max(0, effectiveAvgTradesPerWeek);
 
@@ -490,6 +498,7 @@ export const ProjectionSection = memo(function ProjectionSection({
       progressFillPct,
       rawCompletionPct,
       surplusR: expectedNetR - totalRRequired,
+      netExpectancyR: avgExpectancyR,
     };
   }, [
     settings.initialPropSizeUsd,
@@ -500,6 +509,8 @@ export const ProjectionSection = memo(function ProjectionSection({
     settings.phase2TargetPct,
     settings.maxTotalDrawdownPct,
     settings.executionDragR,
+    settings.commissionSpreadEnabled,
+    settings.commissionSpreadPct,
     settings.startDate,
     settings.targetDate,
     effectiveHistoricalMaxDdR,
@@ -724,6 +735,11 @@ export const ProjectionSection = memo(function ProjectionSection({
             {formatUsd(metrics.expectedNetUsd)} · {metrics.expectedTrades.toFixed(1)}{' '}
             {isIt ? 'trade' : isEs ? 'ops' : 'trades'}
           </p>
+          {settings.commissionSpreadEnabled ? (
+            <p className="mt-0.5 font-mono text-[11px] font-medium text-amber-300/90 tabular-nums">
+              Netto -{settings.commissionSpreadPct}% comm./spread
+            </p>
+          ) : null}
           {settings.fixedRiskOnInitialBase && metrics.realizedUsd !== 0 ? (
             <p className="mt-0.5 font-mono text-[11px] text-slate-500 tabular-nums">
               Cumulato con saldo: {formatSignedR(metrics.projectedCumulativeR)}
@@ -1008,7 +1024,7 @@ export const ProjectionSection = memo(function ProjectionSection({
               className={`mt-0.5 font-mono text-sm font-semibold tabular-nums ${
                 metrics.minAvgRNeeded === null
                   ? 'text-slate-400'
-                  : effectiveExpectancyR >= metrics.minAvgRNeeded
+                  : metrics.netExpectancyR >= metrics.minAvgRNeeded
                     ? 'text-emerald-400'
                     : 'text-amber-300'
               }`}
@@ -1513,6 +1529,80 @@ export const ProjectionSection = memo(function ProjectionSection({
               className={editableInputClass}
             />
           </div>
+        </div>
+
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-[#1E2634] pt-3.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              role="switch"
+              aria-checked={settings.commissionSpreadEnabled}
+              onClick={() =>
+                setSettings((prev) => ({
+                  ...prev,
+                  commissionSpreadEnabled: !prev.commissionSpreadEnabled,
+                }))
+              }
+              className={`inline-flex items-center gap-1.5 rounded border px-2.5 py-1 font-mono text-[11px] font-semibold transition-colors ${
+                settings.commissionSpreadEnabled
+                  ? 'border-emerald-500/60 bg-emerald-500/20 text-emerald-300'
+                  : 'border-[#263042] bg-[#0B0E14] text-slate-400 hover:border-slate-500 hover:text-slate-200'
+              }`}
+            >
+              <span
+                className={`inline-block h-1.5 w-1.5 rounded-full ${
+                  settings.commissionSpreadEnabled ? 'bg-emerald-400' : 'bg-slate-500'
+                }`}
+              />
+              <span>Commissioni &amp; Spread</span>
+              <span>{settings.commissionSpreadEnabled ? 'ON' : 'OFF'}</span>
+            </button>
+
+            <div className="flex items-center gap-1">
+              {([10, 15] as const).map((pct) => {
+                const active = settings.commissionSpreadPct === pct;
+                return (
+                  <button
+                    key={pct}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() =>
+                      setSettings((prev) => ({
+                        ...prev,
+                        commissionSpreadPct: pct,
+                      }))
+                    }
+                    className={`rounded border px-2 py-1 font-mono text-[11px] font-semibold transition-colors ${
+                      active
+                        ? 'border-cyan-500/60 bg-cyan-500/20 text-cyan-300'
+                        : 'border-[#263042] bg-[#0B0E14] text-slate-400 hover:border-slate-500 hover:text-slate-200'
+                    }`}
+                  >
+                    {pct}%
+                  </button>
+                );
+              })}
+            </div>
+
+            <ProjectionTooltip
+              label="Commissioni & Spread"
+              text="Se attivo (ON), applica una detrazione del 10% o 15% (fattore 0.90 o 0.85) all'Expectancy Avg R positiva e ai R/USD attesi futuri per stimare l'impatto reale di commissioni e spread sulle date di completamento, senza modificare Initial Prop Size, saldo attuale, 1 R in $ o i dati del Backtest."
+            />
+          </div>
+
+          {settings.commissionSpreadEnabled ? (
+            <span className="font-mono text-[11px] text-amber-300/90 tabular-nums">
+              Expectancy netta:{' '}
+              <span className="text-slate-400">
+                {effectiveExpectancyR.toFixed(2)} R
+              </span>{' '}
+              →{' '}
+              <strong className="text-amber-300">
+                {metrics.netExpectancyR.toFixed(3)} R
+              </strong>{' '}
+              (-{settings.commissionSpreadPct}%)
+            </span>
+          ) : null}
         </div>
       </section>
     </div>
