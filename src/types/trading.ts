@@ -347,6 +347,9 @@ export interface PerformanceStats {
   maxDrawdownR: number;
   maxDrawdownPct: number;
   daysSpan: number;
+  calendarWeeksCount: number;
+  avgExecutedTradesPerWeek: number;
+  avgTotalTradesPerWeek: number;
   cagrPct: number | null;
   sharpeRatio: number | null;
   sortinoRatio: number | null;
@@ -435,7 +438,9 @@ export type ProjectionDataSourceMode = 'manual' | 'dashboard';
 export interface ProjectionSettings {
   dataSourceMode: ProjectionDataSourceMode;
   dashboardIncludeUf: boolean;
+  initialPropSizeUsd: number;
   accountSizeUsd: number;
+  fixedRiskOnInitialBase: boolean;
   riskPct: number;
   phase1TargetPct: number;
   phase2TargetPct: number;

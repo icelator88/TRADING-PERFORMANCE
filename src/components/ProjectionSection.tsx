@@ -255,7 +255,11 @@ export const ProjectionSection = memo(function ProjectionSection({
   const updateNumberField = (
     field: Exclude<
       keyof ProjectionSettings,
-      'startDate' | 'targetDate' | 'dataSourceMode' | 'dashboardIncludeUf'
+      | 'startDate'
+      | 'targetDate'
+      | 'dataSourceMode'
+      | 'dashboardIncludeUf'
+      | 'fixedRiskOnInitialBase'
     >,
     rawValue: string,
     allowNegative = false,
@@ -335,7 +339,9 @@ export const ProjectionSection = memo(function ProjectionSection({
   const effectiveAvgTradesPerWeek = settings.avgTradesPerWeek;
 
   const metrics = useMemo(() => {
+    const initialPropSizeUsd = Math.max(0, settings.initialPropSizeUsd);
     const accountSizeUsd = Math.max(0, settings.accountSizeUsd);
+    const fixedRiskOnInitialBase = settings.fixedRiskOnInitialBase;
     const riskPct = Math.max(0, settings.riskPct);
     const phase1TargetPct = Math.max(0, settings.phase1TargetPct);
     const phase2TargetPct = Math.max(0, settings.phase2TargetPct);
@@ -345,11 +351,36 @@ export const ProjectionSection = memo(function ProjectionSection({
     const executionDragR = Math.max(0, settings.executionDragR);
     const avgTradesPerWeek = Math.max(0, effectiveAvgTradesPerWeek);
 
-    const oneRUsd = accountSizeUsd * (riskPct / 100);
+    const riskBaseUsd = fixedRiskOnInitialBase
+      ? initialPropSizeUsd
+      : accountSizeUsd;
+    const oneRUsd = riskBaseUsd * (riskPct / 100);
     const hasValidRisk = riskPct > 0;
-    const rPhase1 = hasValidRisk ? phase1TargetPct / riskPct : 0;
+
+    const phase1TargetUsd = riskBaseUsd * (phase1TargetPct / 100);
+    const phase2TargetUsd = riskBaseUsd * (phase2TargetPct / 100);
+    const maxTotalDrawdownUsd = riskBaseUsd * (maxTotalDrawdownPct / 100);
+
+    const rPhase1Full = hasValidRisk ? phase1TargetPct / riskPct : 0;
     const rPhase2 = hasValidRisk ? phase2TargetPct / riskPct : 0;
-    const totalRRequired = rPhase1 + rPhase2;
+    const totalRFull = rPhase1Full + rPhase2;
+
+    const realizedUsd = fixedRiskOnInitialBase
+      ? accountSizeUsd - initialPropSizeUsd
+      : 0;
+    const realizedR =
+      fixedRiskOnInitialBase && oneRUsd > 0 ? realizedUsd / oneRUsd : 0;
+
+    const remainingPhase1Usd = fixedRiskOnInitialBase
+      ? Math.max(0, phase1TargetUsd - realizedUsd)
+      : phase1TargetUsd;
+    const remainingPhase1R = fixedRiskOnInitialBase
+      ? oneRUsd > 0
+        ? remainingPhase1Usd / oneRUsd
+        : rPhase1Full
+      : rPhase1Full;
+
+    const totalRRequired = remainingPhase1R + rPhase2;
 
     const estimatedHistDdPct = historicalMaxDdR * riskPct;
     const remainingDdBufferPct = maxTotalDrawdownPct - estimatedHistDdPct;
@@ -367,6 +398,11 @@ export const ProjectionSection = memo(function ProjectionSection({
     const expectedNetR = expectedTrades * avgExpectancyR - executionDragR;
     const expectedNetUsd = expectedNetR * oneRUsd;
 
+    const effectiveProgressBeforeForecastR = fixedRiskOnInitialBase
+      ? Math.min(rPhase1Full, realizedR)
+      : 0;
+    const projectedCumulativeR = effectiveProgressBeforeForecastR + expectedNetR;
+
     const minAvgRNeeded =
       hasValidRisk && expectedTrades > 0
         ? (totalRRequired + executionDragR) / expectedTrades
@@ -377,7 +413,7 @@ export const ProjectionSection = memo(function ProjectionSection({
     if (hasValidRisk) {
       if (expectedNetR >= totalRRequired) {
         projectedStatus = 'P1 + P2 Completed';
-      } else if (expectedNetR >= rPhase1) {
+      } else if (expectedNetR >= remainingPhase1R) {
         projectedStatus = 'In Phase 2';
       } else {
         projectedStatus = 'In Phase 1';
@@ -385,10 +421,20 @@ export const ProjectionSection = memo(function ProjectionSection({
     }
 
     const weeklyGrossR = avgTradesPerWeek * avgExpectancyR;
+    let estimatedPhase1CompletionIso: string | null = null;
+    let weeksNeededPhase1: number | null = null;
     let estimatedCompletionIso: string | null = null;
     let weeksNeededTotal: number | null = null;
 
     if (hasValidRisk && weeklyGrossR > 0) {
+      weeksNeededPhase1 = Math.max(
+        0,
+        (remainingPhase1R + executionDragR) / weeklyGrossR,
+      );
+      estimatedPhase1CompletionIso = addUtcDaysIso(
+        settings.startDate,
+        Math.ceil(weeksNeededPhase1 * 7),
+      );
       weeksNeededTotal = Math.max(
         0,
         (totalRRequired + executionDragR) / weeklyGrossR,
@@ -400,22 +446,32 @@ export const ProjectionSection = memo(function ProjectionSection({
     }
 
     const phase1MarkerPct =
-      totalRRequired > 0
-        ? Math.min(100, Math.max(0, (rPhase1 / totalRRequired) * 100))
+      totalRFull > 0
+        ? Math.min(100, Math.max(0, (rPhase1Full / totalRFull) * 100))
         : 50;
     const progressFillPct =
-      totalRRequired > 0
-        ? Math.min(100, Math.max(0, (expectedNetR / totalRRequired) * 100))
+      totalRFull > 0
+        ? Math.min(100, Math.max(0, (projectedCumulativeR / totalRFull) * 100))
         : 0;
     const rawCompletionPct =
-      totalRRequired > 0 ? (expectedNetR / totalRRequired) * 100 : 0;
+      totalRFull > 0 ? (projectedCumulativeR / totalRFull) * 100 : 0;
 
     return {
+      riskBaseUsd,
       oneRUsd,
       hasValidRisk,
-      rPhase1,
+      phase1TargetUsd,
+      phase2TargetUsd,
+      maxTotalDrawdownUsd,
+      rPhase1Full,
+      remainingPhase1Usd,
+      remainingPhase1R,
       rPhase2,
+      totalRFull,
       totalRRequired,
+      realizedUsd,
+      realizedR,
+      projectedCumulativeR,
       estimatedHistDdPct,
       remainingDdBufferPct,
       isDdBufferDanger,
@@ -426,6 +482,8 @@ export const ProjectionSection = memo(function ProjectionSection({
       expectedNetUsd,
       minAvgRNeeded,
       projectedStatus,
+      estimatedPhase1CompletionIso,
+      weeksNeededPhase1,
       estimatedCompletionIso,
       weeksNeededTotal,
       phase1MarkerPct,
@@ -434,7 +492,9 @@ export const ProjectionSection = memo(function ProjectionSection({
       surplusR: expectedNetR - totalRRequired,
     };
   }, [
+    settings.initialPropSizeUsd,
     settings.accountSizeUsd,
+    settings.fixedRiskOnInitialBase,
     settings.riskPct,
     settings.phase1TargetPct,
     settings.phase2TargetPct,
@@ -514,7 +574,7 @@ export const ProjectionSection = memo(function ProjectionSection({
   const expectedNetRColor =
     metrics.expectedNetR >= metrics.totalRRequired && metrics.hasValidRisk
       ? 'text-emerald-400'
-      : metrics.expectedNetR >= metrics.rPhase1 && metrics.hasValidRisk
+      : metrics.expectedNetR >= metrics.remainingPhase1R && metrics.hasValidRisk
         ? 'text-cyan-400'
         : metrics.expectedNetR < 0
           ? 'text-rose-400'
@@ -580,15 +640,33 @@ export const ProjectionSection = memo(function ProjectionSection({
             </span>
             <ProjectionTooltip
               label="1R IN $"
-              text="È l'importo in dollari che rischi su uno stop loss pieno. Si calcola moltiplicando il capitale del conto per la percentuale di rischio fisso per trade."
+              text={
+                settings.fixedRiskOnInitialBase
+                  ? 'Importo fisso rischiato su ogni stop loss pieno: Initial Prop Size × Fixed Risk %. Rimane invariato anche quando il saldo corrente cresce o scende.'
+                  : "È l'importo in dollari che rischi su uno stop loss pieno, calcolato direttamente su Account Size (USD) × Fixed Risk %."
+              }
             />
           </div>
           <p className="mt-2 font-mono text-2xl font-bold text-cyan-300 tabular-nums">
             {formatUsd(metrics.oneRUsd)}
           </p>
           <p className="mt-1.5 font-mono text-[11px] text-slate-400 tabular-nums">
-            {formatUsd(settings.accountSizeUsd)} × {settings.riskPct.toFixed(2)}%
+            {formatUsd(metrics.riskBaseUsd)} × {settings.riskPct.toFixed(2)}%
+            {settings.fixedRiskOnInitialBase ? ' · Base Iniziale' : ''}
           </p>
+          {settings.fixedRiskOnInitialBase && metrics.realizedUsd !== 0 ? (
+            <p className="mt-0.5 font-mono text-[11px] text-slate-400 tabular-nums">
+              Saldo: {formatUsd(settings.accountSizeUsd)} (
+              <span
+                className={
+                  metrics.realizedUsd >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                }
+              >
+                {formatSignedR(metrics.realizedR)}
+              </span>
+              )
+            </p>
+          ) : null}
         </div>
 
         {/* Card 2: Total R P1+P2 */}
@@ -599,7 +677,11 @@ export const ProjectionSection = memo(function ProjectionSection({
             </span>
             <ProjectionTooltip
               label="TOTAL R P1+P2"
-              text="È il guadagno netto totale espresso in R necessario per superare sia la Fase 1 sia la Fase 2 sommate insieme."
+              text={
+                settings.fixedRiskOnInitialBase
+                  ? 'R residui necessari da oggi per completare Fase 1 + Fase 2, calcolati sulla Base Iniziale sottraendo il profitto/perdita già realizzato in Fase 1.'
+                  : 'È il guadagno netto totale espresso in R necessario per superare sia la Fase 1 sia la Fase 2 sommate insieme.'
+              }
             />
           </div>
           <p className="mt-2 font-mono text-2xl font-bold text-slate-100 tabular-nums">
@@ -609,9 +691,17 @@ export const ProjectionSection = memo(function ProjectionSection({
           </p>
           <p className="mt-1.5 font-mono text-[11px] text-slate-400 tabular-nums">
             {metrics.hasValidRisk
-              ? `P1: ${metrics.rPhase1.toFixed(2)} R · P2: ${metrics.rPhase2.toFixed(2)} R`
+              ? `P1: ${metrics.remainingPhase1R.toFixed(2)} R (${formatUsd(metrics.remainingPhase1Usd)}) · P2: ${metrics.rPhase2.toFixed(2)} R (${formatUsd(metrics.phase2TargetUsd)})`
               : 'Risk % > 0 required'}
           </p>
+          {settings.fixedRiskOnInitialBase &&
+          metrics.hasValidRisk &&
+          metrics.realizedUsd !== 0 ? (
+            <p className="mt-0.5 font-mono text-[11px] text-slate-500 tabular-nums">
+              Target P1+P2: {metrics.totalRFull.toFixed(2)} R (P1{' '}
+              {formatUsd(metrics.phase1TargetUsd)})
+            </p>
+          ) : null}
         </div>
 
         {/* Card 3: Expected Net R by Target Date */}
@@ -634,6 +724,11 @@ export const ProjectionSection = memo(function ProjectionSection({
             {formatUsd(metrics.expectedNetUsd)} · {metrics.expectedTrades.toFixed(1)}{' '}
             {isIt ? 'trade' : isEs ? 'ops' : 'trades'}
           </p>
+          {settings.fixedRiskOnInitialBase && metrics.realizedUsd !== 0 ? (
+            <p className="mt-0.5 font-mono text-[11px] text-slate-500 tabular-nums">
+              Cumulato con saldo: {formatSignedR(metrics.projectedCumulativeR)}
+            </p>
+          ) : null}
         </div>
 
         {/* Card 4: Remaining DD Buffer */}
@@ -666,7 +761,7 @@ export const ProjectionSection = memo(function ProjectionSection({
           </div>
           <p className="mt-1.5 font-mono text-[11px] text-slate-400 tabular-nums">
             Est. DD: {metrics.estimatedHistDdPct.toFixed(2)}% / Max{' '}
-            {settings.maxTotalDrawdownPct.toFixed(2)}%
+            {settings.maxTotalDrawdownPct.toFixed(2)}% ({formatUsd(metrics.maxTotalDrawdownUsd)})
           </p>
         </div>
       </div>
@@ -697,10 +792,18 @@ export const ProjectionSection = memo(function ProjectionSection({
         {/* Progress Bar Track */}
         <div className="mt-5">
           <div className="mb-2 flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] tabular-nums">
-            <span className="text-slate-400">0.00 R</span>
+            <span className="text-slate-400">
+              {settings.fixedRiskOnInitialBase && metrics.realizedUsd !== 0
+                ? `Saldo attuale: ${formatSignedR(metrics.realizedR)} (${formatUsd(metrics.realizedUsd)})`
+                : '0.00 R'}
+            </span>
             <span className="font-semibold text-cyan-300">
-              Expected: {formatSignedR(metrics.expectedNetR)} (
-              {metrics.hasValidRisk && metrics.totalRRequired > 0
+              Expected: {formatSignedR(metrics.expectedNetR)}
+              {settings.fixedRiskOnInitialBase && metrics.realizedUsd !== 0
+                ? ` → Cum. ${formatSignedR(metrics.projectedCumulativeR)}`
+                : ''}{' '}
+              (
+              {metrics.hasValidRisk && metrics.totalRFull > 0
                 ? `${Math.max(0, metrics.rawCompletionPct).toFixed(1)}%`
                 : '0.0%'}
               {metrics.surplusR > 0 && metrics.hasValidRisk
@@ -709,7 +812,10 @@ export const ProjectionSection = memo(function ProjectionSection({
               )
             </span>
             <span className="text-emerald-300">
-              P1 + P2: {metrics.totalRRequired.toFixed(2)} R
+              P1 + P2: {metrics.totalRFull.toFixed(2)} R
+              {settings.fixedRiskOnInitialBase && metrics.realizedUsd !== 0
+                ? ` (Rim. ${metrics.totalRRequired.toFixed(2)} R)`
+                : ''}
             </span>
           </div>
 
@@ -717,7 +823,7 @@ export const ProjectionSection = memo(function ProjectionSection({
             {/* Fill */}
             <div
               className={`h-full transition-all duration-300 ${
-                metrics.expectedNetR < 0
+                metrics.projectedCumulativeR < 0
                   ? 'bg-rose-500/70'
                   : metrics.projectedStatus === 'P1 + P2 Completed'
                     ? 'bg-gradient-to-r from-cyan-500 to-emerald-400'
@@ -729,9 +835,9 @@ export const ProjectionSection = memo(function ProjectionSection({
             />
 
             {/* Phase 1 Vertical Threshold Line */}
-            {metrics.hasValidRisk && metrics.totalRRequired > 0 ? (
+            {metrics.hasValidRisk && metrics.totalRFull > 0 ? (
               <div
-                aria-label={`Phase 1 threshold: ${metrics.rPhase1.toFixed(2)} R`}
+                aria-label={`Phase 1 threshold: ${metrics.rPhase1Full.toFixed(2)} R`}
                 style={{ left: `${metrics.phase1MarkerPct}%` }}
                 className="absolute top-0 bottom-0 w-0.5 bg-amber-400 shadow-[0_0_8px_rgba(251,191,36,0.75)]"
               />
@@ -744,35 +850,60 @@ export const ProjectionSection = memo(function ProjectionSection({
               <span className="inline-flex items-center gap-1.5">
                 <span className="inline-block h-2.5 w-0.5 bg-amber-400" />
                 <span>
-                  Phase 1 ({settings.phase1TargetPct}%):{' '}
+                  Phase 1 ({settings.phase1TargetPct}% · {formatUsd(metrics.phase1TargetUsd)}):{' '}
                   <strong className="text-amber-300">
-                    {metrics.rPhase1.toFixed(2)} R
+                    {metrics.rPhase1Full.toFixed(2)} R
                   </strong>
+                  {settings.fixedRiskOnInitialBase && metrics.realizedUsd !== 0 ? (
+                    <span className="text-slate-300">
+                      {' '}
+                      (Rim. {metrics.remainingPhase1R.toFixed(2)} R /{' '}
+                      {formatUsd(metrics.remainingPhase1Usd)})
+                    </span>
+                  ) : null}
                 </span>
               </span>
               <span className="inline-flex items-center gap-1.5">
                 <span className="inline-block h-2.5 w-2.5 rounded-xs bg-emerald-400" />
                 <span>
-                  Phase 1 + 2 ({(settings.phase1TargetPct + settings.phase2TargetPct).toFixed(1)}%):{' '}
+                  Phase 1 + 2 ({(settings.phase1TargetPct + settings.phase2TargetPct).toFixed(1)}% ·{' '}
+                  {formatUsd(metrics.phase1TargetUsd + metrics.phase2TargetUsd)}):{' '}
                   <strong className="text-emerald-300">
-                    {metrics.totalRRequired.toFixed(2)} R
+                    {metrics.totalRFull.toFixed(2)} R
                   </strong>
                 </span>
               </span>
             </div>
 
-            <div className="flex items-center gap-1.5 font-mono tabular-nums">
-              <Calendar className="h-3.5 w-3.5 text-cyan-400" />
-              <span>{copy.estCompletionLabel}:</span>
-              <strong
-                className={
-                  metrics.estimatedCompletionIso ? 'text-slate-100' : 'text-rose-400'
-                }
-              >
-                {metrics.estimatedCompletionIso
-                  ? `${formatDisplayDate(metrics.estimatedCompletionIso)} (~${metrics.weeksNeededTotal?.toFixed(1)} w)`
-                  : copy.unreachable}
-              </strong>
+            <div className="inline-flex flex-wrap items-center gap-2 rounded-[8px] border border-[#38bdf8]/[0.34] border-l-[3px] border-l-[#38bdf8] bg-[linear-gradient(90deg,rgba(56,189,248,0.14),rgba(16,185,129,0.10))] px-[14px] py-[8px] font-mono text-[13.5px] tracking-[0.01em] tabular-nums">
+              <Calendar className="h-4 w-4 shrink-0 text-[#38bdf8]" />
+              <span className="font-medium text-[#cbd5e1]">
+                {copy.estCompletionLabel}:
+              </span>
+              {settings.fixedRiskOnInitialBase && metrics.estimatedPhase1CompletionIso ? (
+                <span className="inline-flex items-center gap-1.5 rounded-md border border-amber-400/30 bg-[#0B0E14]/65 px-2 py-0.5 font-bold text-[#f8fafc]">
+                  <span className="text-amber-300">P1:</span>
+                  <span>{formatDisplayDate(metrics.estimatedPhase1CompletionIso)}</span>
+                  <span className="font-medium text-[#94a3b8]">
+                    (~{metrics.weeksNeededPhase1?.toFixed(1)} w)
+                  </span>
+                </span>
+              ) : null}
+              {metrics.estimatedCompletionIso ? (
+                <span className="inline-flex items-center gap-1.5 rounded-md border border-emerald-400/30 bg-[#0B0E14]/65 px-2 py-0.5 font-bold text-[#f8fafc]">
+                  {settings.fixedRiskOnInitialBase ? (
+                    <span className="text-emerald-300">P1+P2:</span>
+                  ) : null}
+                  <span>{formatDisplayDate(metrics.estimatedCompletionIso)}</span>
+                  <span className="font-medium text-[#94a3b8]">
+                    (~{metrics.weeksNeededTotal?.toFixed(1)} w)
+                  </span>
+                </span>
+              ) : (
+                <strong className="font-bold text-rose-400">
+                  {copy.unreachable}
+                </strong>
+              )}
             </div>
           </div>
         </div>
@@ -781,14 +912,28 @@ export const ProjectionSection = memo(function ProjectionSection({
         <div className="mt-5 grid grid-cols-2 gap-3 border-t border-[#1E2634] pt-4 sm:grid-cols-3 lg:grid-cols-6">
           <div className="rounded-md border border-[#1E2634] bg-[#0B0E14]/70 px-3 py-2">
             <div className="flex items-center justify-between gap-1.5 text-[10px] uppercase tracking-wider text-slate-400">
-              <span>Phase 1 R</span>
+              <span>
+                {settings.fixedRiskOnInitialBase && metrics.realizedUsd !== 0
+                  ? 'Phase 1 Rim.'
+                  : 'Phase 1 R'}
+              </span>
               <ProjectionTooltip
                 label="PHASE 1 R"
-                text="Quanti R netti devi accumulare per raggiungere il target percentuale della Fase 1."
+                text={
+                  settings.fixedRiskOnInitialBase
+                    ? 'R netti ancora necessari per completare la Fase 1 a partire dal saldo attuale (Target Fase 1 $ − P/L già realizzato).'
+                    : 'Quanti R netti devi accumulare per raggiungere il target percentuale della Fase 1.'
+                }
               />
             </div>
             <div className="mt-0.5 font-mono text-sm font-semibold text-slate-100 tabular-nums">
-              {metrics.hasValidRisk ? `${metrics.rPhase1.toFixed(2)} R` : '—'}
+              {metrics.hasValidRisk ? `${metrics.remainingPhase1R.toFixed(2)} R` : '—'}
+            </div>
+            <div className="mt-0.5 font-mono text-[10px] text-slate-400 tabular-nums">
+              {formatUsd(metrics.remainingPhase1Usd)}
+              {settings.fixedRiskOnInitialBase && metrics.realizedUsd !== 0
+                ? ` / ${formatUsd(metrics.phase1TargetUsd)}`
+                : ''}
             </div>
           </div>
 
@@ -797,11 +942,14 @@ export const ProjectionSection = memo(function ProjectionSection({
               <span>Phase 2 R</span>
               <ProjectionTooltip
                 label="PHASE 2 R"
-                text="Quanti R netti devi accumulare per raggiungere il target percentuale della Fase 2."
+                text="Quanti R netti devi accumulare per raggiungere il target percentuale della Fase 2 (calcolato sulla Base Iniziale quando il toggle è attivo)."
               />
             </div>
             <div className="mt-0.5 font-mono text-sm font-semibold text-slate-100 tabular-nums">
               {metrics.hasValidRisk ? `${metrics.rPhase2.toFixed(2)} R` : '—'}
+            </div>
+            <div className="mt-0.5 font-mono text-[10px] text-slate-400 tabular-nums">
+              {formatUsd(metrics.phase2TargetUsd)}
             </div>
           </div>
 
@@ -932,66 +1080,142 @@ export const ProjectionSection = memo(function ProjectionSection({
         </div>
 
         <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-          {/* Account Size USD */}
-          <div className="space-y-1.5">
+          {/* Initial Prop Size USD */}
+          <div className="flex flex-col justify-between gap-1.5">
             <div className="flex items-center gap-1.5">
               <label
-                htmlFor={`${baseId}-account-size`}
+                htmlFor={`${baseId}-initial-prop-size`}
                 className="text-xs font-medium text-slate-300"
               >
-                Account Size (USD)
+                Initial Prop Size (USD)
               </label>
               <ProjectionTooltip
-                label="Account Size (USD)"
-                text="Capitale nominale del conto in dollari (es. 100000 per una challenge da 100K)."
+                label="Initial Prop Size (USD)"
+                text="Capitale iniziale nominale del conto prop (es. 100.000 USD). Quando 'Rischio fisso su Base Iniziale' è attivo, viene usato come base fissa per 1 R, Target Fase 1/2 e Max Drawdown."
               />
+            </div>
+            <input
+              id={`${baseId}-initial-prop-size`}
+              type="number"
+              min={0}
+              step={1000}
+              value={settings.initialPropSizeUsd}
+              onChange={(e) =>
+                updateNumberField('initialPropSizeUsd', e.target.value)
+              }
+              className={editableInputClass}
+            />
+          </div>
+
+          {/* Account Size USD (Current Live Balance) */}
+          <div className="flex flex-col justify-between gap-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-1.5">
+              <div className="flex items-center gap-1.5">
+                <label
+                  htmlFor={`${baseId}-account-size`}
+                  className="text-xs font-medium text-slate-300"
+                >
+                  Account Size (USD)
+                </label>
+                <ProjectionTooltip
+                  label="Account Size (USD)"
+                  text={
+                    settings.fixedRiskOnInitialBase
+                      ? 'Saldo corrente del conto (es. 101.420 USD). La differenza rispetto a Initial Prop Size determina il profitto/perdita già realizzato in Fase 1.'
+                      : 'Capitale corrente del conto in dollari, usato direttamente come base di rischio e target quando il toggle Base Iniziale è OFF.'
+                  }
+                />
+              </div>
+              {settings.fixedRiskOnInitialBase && metrics.realizedUsd !== 0 ? (
+                <span
+                  className={`font-mono text-[10px] font-semibold tabular-nums ${
+                    metrics.realizedUsd >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                  }`}
+                >
+                  {metrics.realizedUsd >= 0 ? '+' : ''}
+                  {formatUsd(metrics.realizedUsd)} ({formatSignedR(metrics.realizedR)})
+                </span>
+              ) : null}
             </div>
             <input
               id={`${baseId}-account-size`}
               type="number"
               min={0}
-              step={1000}
+              step={100}
               value={settings.accountSizeUsd}
               onChange={(e) => updateNumberField('accountSizeUsd', e.target.value)}
               className={editableInputClass}
             />
           </div>
 
-          {/* Fixed Risk per Trade % with quick selector */}
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5">
-                <label
-                  htmlFor={`${baseId}-risk-pct`}
-                  className="text-xs font-medium text-slate-300"
-                >
-                  Fixed Risk / Trade (%)
-                </label>
-                <ProjectionTooltip
-                  label="Fixed Risk / Trade (%)"
-                  text="Percentuale fissa del conto rischiata su ogni singolo stop loss pieno. I tasti rapidi permettono di confrontare subito 0.3%, 0.4% e 0.5%."
-                />
+          {/* Fixed Risk per Trade % with quick selector & Base Iniziale toggle */}
+          <div className="flex flex-col justify-between gap-1.5">
+            <div className="space-y-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5">
+                  <label
+                    htmlFor={`${baseId}-risk-pct`}
+                    className="text-xs font-medium text-slate-300"
+                  >
+                    Fixed Risk / Trade (%)
+                  </label>
+                  <ProjectionTooltip
+                    label="Fixed Risk / Trade (%)"
+                    text="Percentuale fissa del conto rischiata su ogni singolo stop loss pieno. I tasti rapidi permettono di confrontare subito 0.3%, 0.4% e 0.5%."
+                  />
+                </div>
+                <div className="flex items-center gap-1">
+                  {QUICK_RISK_PRESETS.map((preset) => {
+                    const active = Math.abs(settings.riskPct - preset) < 0.0001;
+                    return (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() =>
+                          setSettings((prev) => ({ ...prev, riskPct: preset }))
+                        }
+                        className={`rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold transition-colors ${
+                          active
+                            ? 'border-cyan-500/60 bg-cyan-500/20 text-cyan-300'
+                            : 'border-[#263042] bg-[#0B0E14] text-slate-400 hover:border-slate-500 hover:text-slate-200'
+                        }`}
+                      >
+                        {preset}%
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
-              <div className="flex items-center gap-1">
-                {QUICK_RISK_PRESETS.map((preset) => {
-                  const active = Math.abs(settings.riskPct - preset) < 0.0001;
-                  return (
-                    <button
-                      key={preset}
-                      type="button"
-                      onClick={() =>
-                        setSettings((prev) => ({ ...prev, riskPct: preset }))
-                      }
-                      className={`rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold transition-colors ${
-                        active
-                          ? 'border-cyan-500/60 bg-cyan-500/20 text-cyan-300'
-                          : 'border-[#263042] bg-[#0B0E14] text-slate-400 hover:border-slate-500 hover:text-slate-200'
-                      }`}
-                    >
-                      {preset}%
-                    </button>
-                  );
-                })}
+
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={settings.fixedRiskOnInitialBase}
+                  onClick={() =>
+                    setSettings((prev) => ({
+                      ...prev,
+                      fixedRiskOnInitialBase: !prev.fixedRiskOnInitialBase,
+                    }))
+                  }
+                  className={`inline-flex items-center gap-1.5 rounded border px-2 py-0.5 font-mono text-[10px] font-semibold transition-colors ${
+                    settings.fixedRiskOnInitialBase
+                      ? 'border-emerald-500/60 bg-emerald-500/20 text-emerald-300'
+                      : 'border-[#263042] bg-[#0B0E14] text-slate-400 hover:border-slate-500 hover:text-slate-200'
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-1.5 w-1.5 rounded-full ${
+                      settings.fixedRiskOnInitialBase ? 'bg-emerald-400' : 'bg-slate-500'
+                    }`}
+                  />
+                  <span>Rischio fisso su Base Iniziale</span>
+                  <span>{settings.fixedRiskOnInitialBase ? 'ON' : 'OFF'}</span>
+                </button>
+                <ProjectionTooltip
+                  label="Rischio fisso su Base Iniziale"
+                  text="Se attivo (ON), 1 R in $, i target Fase 1/Fase 2 e il Max Drawdown restano fissi su Initial Prop Size anche se il saldo attuale sale o scende, sottraendo il P/L già realizzato dalla distanza residua della Fase 1. Se OFF, usa Account Size (USD) direttamente."
+                />
               </div>
             </div>
             <input

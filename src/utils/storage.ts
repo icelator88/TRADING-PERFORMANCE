@@ -547,7 +547,9 @@ export function getDefaultProjectionSettings(): ProjectionSettings {
   return {
     dataSourceMode: 'manual',
     dashboardIncludeUf: false,
+    initialPropSizeUsd: 100000,
     accountSizeUsd: 100000,
+    fixedRiskOnInitialBase: true,
     riskPct: 0.4,
     phase1TargetPct: 8,
     phase2TargetPct: 5,
@@ -585,11 +587,20 @@ export function loadProjectionSettings(): ProjectionSettings {
     const dataSourceMode =
       parsed.dataSourceMode === 'dashboard' ? 'dashboard' : 'manual';
     const dashboardIncludeUf = parsed.dashboardIncludeUf === true;
+    const fixedRiskOnInitialBase =
+      typeof parsed.fixedRiskOnInitialBase === 'boolean'
+        ? parsed.fixedRiskOnInitialBase
+        : defaults.fixedRiskOnInitialBase;
 
     return {
       dataSourceMode,
       dashboardIncludeUf,
+      initialPropSizeUsd: readNonNeg(
+        parsed.initialPropSizeUsd,
+        defaults.initialPropSizeUsd,
+      ),
       accountSizeUsd: readNonNeg(parsed.accountSizeUsd, defaults.accountSizeUsd),
+      fixedRiskOnInitialBase,
       riskPct: readNonNeg(parsed.riskPct, defaults.riskPct),
       phase1TargetPct: readNonNeg(parsed.phase1TargetPct, defaults.phase1TargetPct),
       phase2TargetPct: readNonNeg(parsed.phase2TargetPct, defaults.phase2TargetPct),

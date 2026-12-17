@@ -4617,15 +4617,26 @@ export function App() {
               </p>
             </div>
 
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-              <div className="rounded-lg border border-[#1E2634] bg-[#121721] p-5 shadow-sm">
-                <div className="text-xs font-medium text-slate-400">
-                  {t.journal.totalTrades}
+            <div className="grid grid-cols-2 gap-4 md:grid-cols-3 xl:grid-cols-6">
+              {/* 1. Trade Totali */}
+              <div className="rounded-lg border border-[#1E2634] bg-[#121721] p-4 shadow-sm">
+                <div className="flex items-center gap-1.5 text-xs font-medium text-slate-400">
+                  <span>{t.journal.totalTrades}</span>
+                  <InfoTooltip
+                    align="left"
+                    text={
+                      lang === 'en'
+                        ? 'Total Backtest signals in the active filter, split into Take Profit (TP), Partials (PARZ), Stop Loss (SL), Breakeven (BE), and Unfilled (UF).'
+                        : lang === 'es'
+                          ? 'Total de señales Backtest en el filtro activo, divididas en Take Profit (TP), Parciales (PARZ), Stop Loss (SL), Breakeven (BE) y Unfilled (UF).'
+                          : 'Totale segnali Backtest nel filtro attivo, suddivisi in Take Profit (TP), Parziali (PARZ), Stop Loss (SL), Breakeven (BE) e Unfilled (UF).'
+                    }
+                  />
                 </div>
-                <div className="mt-2 font-mono text-2xl font-bold text-slate-100 tabular-nums">
+                <div className="mt-2 font-mono text-xl font-bold text-slate-100 tabular-nums xl:text-2xl">
                   {backtestStats.totalTrades}
                 </div>
-                <div className="mt-1.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 font-mono text-xs text-slate-400 tabular-nums">
+                <div className="mt-1.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 font-mono text-[11px] text-slate-400 tabular-nums">
                   <span>{backtestStats.wins} TP</span>
                   <span>·</span>
                   <span className="text-cyan-300">{backtestStats.partials} PARZ</span>
@@ -4639,67 +4650,131 @@ export function App() {
                   </span>
                 </div>
               </div>
-              <div className="rounded-lg border border-[#1E2634] bg-[#121721] p-5 shadow-sm">
-                <div className="text-xs font-medium text-slate-400">
-                  {t.journal.winRate}
+
+              {/* 2. Win Rate % */}
+              <div className="rounded-lg border border-[#1E2634] bg-[#121721] p-4 shadow-sm">
+                <div className="flex items-center gap-1.5 text-xs font-medium text-slate-400">
+                  <span>{t.journal.winRate}</span>
+                  <InfoTooltip
+                    align="center"
+                    text={
+                      lang === 'en'
+                        ? 'Percentage of winning trades (TP + positive partials) out of executed trades only (excluding UNFILLED).'
+                        : lang === 'es'
+                          ? 'Porcentaje de trades ganadores (TP + parciales positivos) sobre trades ejecutados (excluyendo UNFILLED).'
+                          : 'Percentuale di trade vincenti (TP + parziali positivi) sui soli trade eseguiti (esclusi UNFILLED).'
+                    }
+                  />
                 </div>
-                <div className="mt-2 font-mono text-2xl font-bold text-emerald-400 tabular-nums">
+                <div className="mt-2 font-mono text-xl font-bold text-emerald-400 tabular-nums xl:text-2xl">
                   {backtestStats.winRatePct.toFixed(1)}%
                 </div>
-                <div className="mt-1.5 font-mono text-xs text-slate-400 tabular-nums">
-                  PF:{' '}
+                <div className="mt-1.5 font-mono text-[11px] text-slate-400 tabular-nums">
+                  {backtestStats.wins + backtestStats.winningPartials} /{' '}
+                  {backtestStats.executedTradesCount}{' '}
+                  {lang === 'en' ? 'exec.' : lang === 'es' ? 'ejec.' : 'eseg.'}
+                </div>
+              </div>
+
+              {/* 3. R:R Medio */}
+              <div className="rounded-lg border border-[#1E2634] bg-[#121721] p-4 shadow-sm">
+                <div className="flex items-center gap-1.5 text-xs font-medium text-slate-400">
+                  <span>{lang === 'en' ? 'Avg R:R' : 'R:R Medio'}</span>
+                  <InfoTooltip
+                    align="center"
+                    text={
+                      lang === 'en'
+                        ? 'Average Risk:Reward ratio on executed trades: Avg Win R ÷ Avg Loss R (vs 1 R). Net R and % return are shown below.'
+                        : lang === 'es'
+                          ? 'Ratio medio Risk:Reward en trades ejecutados: Ganancia Media R ÷ Pérdida Media R (vs 1 R). Abajo se muestra el R:R Neto total.'
+                          : 'Rapporto medio Risk:Reward sui trade eseguiti: Guadagno Medio R ÷ Perdita Media R (vs 1 R). Sotto è indicato il R:R Netto totale e la resa %.'
+                    }
+                  />
+                </div>
+                <div
+                  className={`mt-2 font-mono text-xl font-bold tabular-nums xl:text-2xl ${
+                    backtestStats.payoffRatio === null || backtestStats.payoffRatio >= 1
+                      ? 'text-emerald-400'
+                      : backtestStats.payoffRatio > 0
+                        ? 'text-amber-300'
+                        : 'text-slate-100'
+                  }`}
+                >
+                  {backtestStats.payoffRatio === null
+                    ? 'Max'
+                    : `${backtestStats.payoffRatio.toFixed(2)} : 1`}
+                </div>
+                <div className="mt-1.5 font-mono text-[11px] text-slate-400 tabular-nums">
+                  {t.journal.netRR}:{' '}
+                  <span
+                    className={
+                      backtestStats.netR >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                    }
+                  >
+                    {formatR(backtestStats.netR)}
+                  </span>{' '}
+                  · {formatPct(backtestStats.netReturnPct)}
+                </div>
+              </div>
+
+              {/* 4. Profit Factor */}
+              <div className="rounded-lg border border-[#1E2634] bg-[#121721] p-4 shadow-sm">
+                <div className="flex items-center gap-1.5 text-xs font-medium text-slate-400">
+                  <span>Profit Factor</span>
+                  <InfoTooltip
+                    align="center"
+                    text={
+                      lang === 'en'
+                        ? 'Sum of positive R ÷ absolute sum of negative R on executed trades (> 1.00 = positive statistical edge).'
+                        : lang === 'es'
+                          ? 'Suma de R positivos ÷ valor absoluto de R negativos en trades ejecutados (> 1.00 = ventaja estadística positiva).'
+                          : 'Somma degli R positivi ÷ valore assoluto degli R negativi sui soli trade eseguiti (> 1.00 = vantaggio statistico positivo).'
+                    }
+                  />
+                </div>
+                <div
+                  className={`mt-2 font-mono text-xl font-bold tabular-nums xl:text-2xl ${
+                    backtestStats.profitFactorInfinite || backtestStats.profitFactor >= 1.5
+                      ? 'text-emerald-400'
+                      : backtestStats.profitFactor >= 1
+                        ? 'text-slate-100'
+                        : backtestStats.executedTradesCount > 0
+                          ? 'text-rose-400'
+                          : 'text-slate-100'
+                  }`}
+                >
                   {backtestStats.profitFactorInfinite
                     ? 'Max'
                     : backtestStats.profitFactor.toFixed(2)}
                 </div>
-              </div>
-              <div className="rounded-lg border border-[#1E2634] bg-[#121721] p-5 shadow-sm">
-                <div className="text-xs font-medium text-slate-400">
-                  {t.journal.netRR}
-                </div>
-                <div
-                  className={`mt-2 font-mono text-2xl font-bold tabular-nums ${
-                    backtestStats.netR >= 0 ? 'text-emerald-400' : 'text-rose-400'
-                  }`}
-                >
-                  {formatR(backtestStats.netR)}
-                </div>
-                <div className="mt-1.5 font-mono text-xs text-slate-400 tabular-nums">
-                  {formatPct(backtestStats.netReturnPct)}
+                <div className="mt-1.5 font-mono text-[11px] text-slate-400 tabular-nums">
+                  +{backtestStats.grossWinR.toFixed(2)} R / -{backtestStats.grossLossR.toFixed(2)} R
                 </div>
               </div>
-              <div className="rounded-lg border border-emerald-500/45 bg-gradient-to-b from-emerald-500/[0.08] to-[#121721] p-5 shadow-sm">
+
+              {/* 5. Expectancy (Avg R) */}
+              <div className="rounded-lg border border-emerald-500/45 bg-gradient-to-b from-emerald-500/[0.08] to-[#121721] p-4 shadow-sm">
                 <div className="flex items-center justify-between gap-2">
                   <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-300">
-                    <span>
-                      {lang === 'en'
-                        ? 'Avg R (excl. UF)'
-                        : lang === 'es'
-                          ? 'Avg R (sin UF)'
-                          : 'Avg R (escl. UF)'}
-                    </span>
+                    <span>Expectancy (Avg R)</span>
                     <InfoTooltip
-                      align="right"
+                      align="center"
                       text={
                         lang === 'en'
-                          ? 'Net R ÷ Executed Trades (excluding UNFILLED). "Incl. UF" below divides Net R by all trades.'
+                          ? 'Avg R (excl. UF): Net R ÷ Executed Trades (excluding UNFILLED). "Incl. UF" divides Net R by all trades. Max Drawdown is shown below.'
                           : lang === 'es'
-                            ? 'R Neto ÷ Trades Ejecutados (excluyendo UNFILLED). "Incl. UF" divide entre todos los trades.'
-                            : 'R Netto ÷ Trade Eseguiti (esclusi UNFILLED). Il valore "Incl. UF" divide invece per il totale dei trade.'
+                            ? 'Avg R (sin UF): R Neto ÷ Trades Ejecutados (excluyendo UNFILLED). "Incl. UF" divide entre todos los trades. Abajo se muestra el Max Drawdown.'
+                            : 'Avg R (escl. UF): R Netto ÷ Trade Eseguiti (esclusi UNFILLED). "Incl. UF" divide invece per il totale dei trade. Sotto è mostrato il Max Drawdown.'
                       }
                     />
                   </span>
                   <span className="font-mono text-[10px] text-slate-400 tabular-nums">
                     {backtestStats.executedTradesCount}{' '}
-                    {lang === 'en'
-                      ? 'exec.'
-                      : lang === 'es'
-                        ? 'ejec.'
-                        : 'eseg.'}
+                    {lang === 'en' ? 'exec.' : lang === 'es' ? 'ejec.' : 'eseg.'}
                   </span>
                 </div>
                 <div
-                  className={`mt-2 font-mono text-2xl font-bold tabular-nums ${
+                  className={`mt-2 font-mono text-xl font-bold tabular-nums xl:text-2xl ${
                     backtestStats.avgRExcludingUf > 0
                       ? 'text-emerald-400'
                       : backtestStats.avgRExcludingUf < 0
@@ -4709,7 +4784,7 @@ export function App() {
                 >
                   {formatR(backtestStats.avgRExcludingUf)}
                 </div>
-                <div className="mt-1.5 font-mono text-xs text-slate-300 tabular-nums">
+                <div className="mt-1.5 font-mono text-[11px] text-slate-300 tabular-nums">
                   {lang === 'en'
                     ? `Incl. UF: ${formatR(backtestStats.expectancyR)} · ${backtestStats.unfilled} UF excl.`
                     : lang === 'es'
@@ -4718,6 +4793,38 @@ export function App() {
                 </div>
                 <div className="mt-1 font-mono text-[11px] text-rose-400 tabular-nums">
                   Max DD: -{backtestStats.maxDrawdownR.toFixed(2)} R
+                </div>
+              </div>
+
+              {/* 6. Trade / Settimana */}
+              <div className="rounded-lg border border-[#1E2634] bg-[#121721] p-4 shadow-sm">
+                <div className="flex items-center gap-1.5 text-xs font-medium text-slate-400">
+                  <span>
+                    {lang === 'en'
+                      ? 'Trades / Week'
+                      : lang === 'es'
+                        ? 'Trades / Semana'
+                        : 'Trade / Settimana'}
+                  </span>
+                  <InfoTooltip
+                    align="right"
+                    text={
+                      lang === 'en'
+                        ? 'Average executed trades per calendar week (Mon–Sun) from earliest to latest date in the filtered dataset (minimum 1 week). "Incl. UF" includes unfilled orders.'
+                        : lang === 'es'
+                          ? 'Promedio de trades ejecutados por semana calendario (Lun–Dom) desde la primera hasta la última fecha filtrada (mínimo 1 sem.).'
+                          : 'Media di trade eseguiti per settimana di calendario (Lun–Dom) dalla prima all’ultima data del dataset filtrato (minimo 1 sett.). "Incl. UF" include i non fillati.'
+                    }
+                  />
+                </div>
+                <div className="mt-2 font-mono text-xl font-bold text-slate-100 tabular-nums xl:text-2xl">
+                  {backtestStats.avgExecutedTradesPerWeek.toFixed(2)} /{' '}
+                  {lang === 'en' ? 'wk' : lang === 'es' ? 'sem.' : 'sett.'}
+                </div>
+                <div className="mt-1.5 font-mono text-[11px] text-slate-400 tabular-nums">
+                  Incl. UF: {backtestStats.avgTotalTradesPerWeek.toFixed(2)} ·{' '}
+                  {backtestStats.calendarWeeksCount}{' '}
+                  {lang === 'en' ? 'wks' : lang === 'es' ? 'sem.' : 'sett.'}
                 </div>
               </div>
             </div>
@@ -4891,11 +4998,22 @@ export function App() {
               </div>
             </div>
 
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-              <div className="rounded-lg border border-[#1E2634] bg-[#121721] p-5 shadow-sm">
+            <div className="grid grid-cols-2 gap-4 md:grid-cols-3 xl:grid-cols-6">
+              {/* 1. Trade Totali */}
+              <div className="rounded-lg border border-[#1E2634] bg-[#121721] p-4 shadow-sm">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-xs font-medium text-slate-400">
-                    {t.journal.totalTrades}
+                  <span className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-400">
+                    <span>{t.journal.totalTrades}</span>
+                    <InfoTooltip
+                      align="left"
+                      text={
+                        lang === 'en'
+                          ? 'Total Real Journal trades in the selected account/filter (excluding PAUSA LAVORO), split into TP, PARZ, SL, BE, and UF.'
+                          : lang === 'es'
+                            ? 'Total de trades reales en la cuenta/filtro seleccionado (excluyendo PAUSA LAVORO), divididos en TP, PARZ, SL, BE y UF.'
+                            : 'Totale trade del Journal Reale nell’account/filtro selezionato (esclusi PAUSA LAVORO), suddivisi in TP, PARZ, SL, BE e UF.'
+                      }
+                    />
                   </span>
                   {excludedTabLiveWorkPauseCount > 0 ? (
                     <span className="font-mono text-[10px] text-amber-300/90">
@@ -4905,17 +5023,13 @@ export function App() {
                     </span>
                   ) : null}
                 </div>
-                <div className="mt-2 font-mono text-2xl font-bold text-slate-100 tabular-nums">
+                <div className="mt-2 font-mono text-xl font-bold text-slate-100 tabular-nums xl:text-2xl">
                   {liveStats.totalTrades}
                 </div>
-                <div className="mt-1.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 font-mono text-xs text-slate-400 tabular-nums">
+                <div className="mt-1.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 font-mono text-[11px] text-slate-400 tabular-nums">
                   <span>{liveStats.wins} TP</span>
-                  {liveStats.partials > 0 ? (
-                    <>
-                      <span>·</span>
-                      <span className="text-cyan-300">{liveStats.partials} PARZ</span>
-                    </>
-                  ) : null}
+                  <span>·</span>
+                  <span className="text-cyan-300">{liveStats.partials} PARZ</span>
                   <span>·</span>
                   <span>{liveStats.losses} SL</span>
                   <span>·</span>
@@ -4926,54 +5040,181 @@ export function App() {
                   </span>
                 </div>
               </div>
-              <div className="rounded-lg border border-[#1E2634] bg-[#121721] p-5 shadow-sm">
-                <div className="text-xs font-medium text-slate-400">
-                  {t.journal.winRate}
+
+              {/* 2. Win Rate % */}
+              <div className="rounded-lg border border-[#1E2634] bg-[#121721] p-4 shadow-sm">
+                <div className="flex items-center gap-1.5 text-xs font-medium text-slate-400">
+                  <span>{t.journal.winRate}</span>
+                  <InfoTooltip
+                    align="center"
+                    text={
+                      lang === 'en'
+                        ? 'Percentage of winning trades (TP + positive partials) out of executed trades only (excluding UNFILLED).'
+                        : lang === 'es'
+                          ? 'Porcentaje de trades ganadores (TP + parciales positivos) sobre trades ejecutados (excluyendo UNFILLED).'
+                          : 'Percentuale di trade vincenti (TP + parziali positivi) sui soli trade eseguiti (esclusi UNFILLED).'
+                    }
+                  />
                 </div>
-                <div className="mt-2 font-mono text-2xl font-bold text-sky-400 tabular-nums">
+                <div className="mt-2 font-mono text-xl font-bold text-sky-400 tabular-nums xl:text-2xl">
                   {liveStats.winRatePct.toFixed(1)}%
                 </div>
-                <div className="mt-1.5 font-mono text-xs text-slate-400 tabular-nums">
-                  PF:{' '}
+                <div className="mt-1.5 font-mono text-[11px] text-slate-400 tabular-nums">
+                  {liveStats.wins + liveStats.winningPartials} /{' '}
+                  {liveStats.executedTradesCount}{' '}
+                  {lang === 'en' ? 'exec.' : lang === 'es' ? 'ejec.' : 'eseg.'}
+                </div>
+              </div>
+
+              {/* 3. R:R Medio */}
+              <div className="rounded-lg border border-[#1E2634] bg-[#121721] p-4 shadow-sm">
+                <div className="flex items-center gap-1.5 text-xs font-medium text-slate-400">
+                  <span>{lang === 'en' ? 'Avg R:R' : 'R:R Medio'}</span>
+                  <InfoTooltip
+                    align="center"
+                    text={
+                      lang === 'en'
+                        ? 'Average Risk:Reward ratio on executed trades: Avg Win R ÷ Avg Loss R (vs 1 R). Net R and % return are shown below.'
+                        : lang === 'es'
+                          ? 'Ratio medio Risk:Reward en trades ejecutados: Ganancia Media R ÷ Pérdida Media R (vs 1 R). Abajo se muestra el R:R Neto total.'
+                          : 'Rapporto medio Risk:Reward sui trade eseguiti: Guadagno Medio R ÷ Perdita Media R (vs 1 R). Sotto è indicato il R:R Netto totale e la resa %.'
+                    }
+                  />
+                </div>
+                <div
+                  className={`mt-2 font-mono text-xl font-bold tabular-nums xl:text-2xl ${
+                    liveStats.payoffRatio === null || liveStats.payoffRatio >= 1
+                      ? 'text-emerald-400'
+                      : liveStats.payoffRatio > 0
+                        ? 'text-amber-300'
+                        : 'text-slate-100'
+                  }`}
+                >
+                  {liveStats.payoffRatio === null
+                    ? 'Max'
+                    : `${liveStats.payoffRatio.toFixed(2)} : 1`}
+                </div>
+                <div className="mt-1.5 font-mono text-[11px] text-slate-400 tabular-nums">
+                  {t.journal.netRR}:{' '}
+                  <span
+                    className={
+                      liveStats.netR >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                    }
+                  >
+                    {formatR(liveStats.netR)}
+                  </span>{' '}
+                  · {formatPct(liveStats.netReturnPct)}
+                </div>
+              </div>
+
+              {/* 4. Profit Factor */}
+              <div className="rounded-lg border border-[#1E2634] bg-[#121721] p-4 shadow-sm">
+                <div className="flex items-center gap-1.5 text-xs font-medium text-slate-400">
+                  <span>Profit Factor</span>
+                  <InfoTooltip
+                    align="center"
+                    text={
+                      lang === 'en'
+                        ? 'Sum of positive R ÷ absolute sum of negative R on executed trades (> 1.00 = positive statistical edge).'
+                        : lang === 'es'
+                          ? 'Suma de R positivos ÷ valor absoluto de R negativos en trades ejecutados (> 1.00 = ventaja estadística positiva).'
+                          : 'Somma degli R positivi ÷ valore assoluto degli R negativi sui soli trade eseguiti (> 1.00 = vantaggio statistico positivo).'
+                    }
+                  />
+                </div>
+                <div
+                  className={`mt-2 font-mono text-xl font-bold tabular-nums xl:text-2xl ${
+                    liveStats.profitFactorInfinite || liveStats.profitFactor >= 1.5
+                      ? 'text-emerald-400'
+                      : liveStats.profitFactor >= 1
+                        ? 'text-slate-100'
+                        : liveStats.executedTradesCount > 0
+                          ? 'text-rose-400'
+                          : 'text-slate-100'
+                  }`}
+                >
                   {liveStats.profitFactorInfinite
                     ? 'Max'
                     : liveStats.profitFactor.toFixed(2)}
                 </div>
+                <div className="mt-1.5 font-mono text-[11px] text-slate-400 tabular-nums">
+                  +{liveStats.grossWinR.toFixed(2)} R / -{liveStats.grossLossR.toFixed(2)} R
+                </div>
               </div>
-              <div className="rounded-lg border border-[#1E2634] bg-[#121721] p-5 shadow-sm">
-                <div className="text-xs font-medium text-slate-400">
-                  {t.journal.netRR}
+
+              {/* 5. Expectancy (Avg R) */}
+              <div className="rounded-lg border border-[#1E2634] bg-[#121721] p-4 shadow-sm">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-300">
+                    <span>Expectancy (Avg R)</span>
+                    <InfoTooltip
+                      align="center"
+                      text={
+                        lang === 'en'
+                          ? 'Avg R (excl. UF): Net R ÷ Executed Real Trades (excluding UNFILLED & PAUSA LAVORO). "Incl. UF" divides Net R by all real trades. Max Drawdown below.'
+                          : lang === 'es'
+                            ? 'Avg R (sin UF): R Neto ÷ Trades Reales Ejecutados (excluyendo UNFILLED y PAUSA LAVORO). "Incl. UF" incluye órdenes sin ejecutar.'
+                            : 'Avg R (escl. UF): R Netto ÷ Trade Eseguiti Reali (esclusi UNFILLED e PAUSA LAVORO). "Incl. UF" divide per tutti i trade reali. Sotto il Max Drawdown.'
+                      }
+                    />
+                  </span>
+                  <span className="font-mono text-[10px] text-slate-400 tabular-nums">
+                    {liveStats.executedTradesCount}{' '}
+                    {lang === 'en' ? 'exec.' : lang === 'es' ? 'ejec.' : 'eseg.'}
+                  </span>
                 </div>
                 <div
-                  className={`mt-2 font-mono text-2xl font-bold tabular-nums ${
-                    liveStats.netR >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                  className={`mt-2 font-mono text-xl font-bold tabular-nums xl:text-2xl ${
+                    liveStats.avgRExcludingUf > 0
+                      ? 'text-emerald-400'
+                      : liveStats.avgRExcludingUf < 0
+                        ? 'text-rose-400'
+                        : 'text-slate-100'
                   }`}
                 >
-                  {formatR(liveStats.netR)}
+                  {formatR(liveStats.avgRExcludingUf)}
                 </div>
-                <div className="mt-1.5 font-mono text-xs text-slate-400 tabular-nums">
-                  {formatPct(liveStats.netReturnPct)}
+                <div className="mt-1.5 font-mono text-[11px] text-slate-300 tabular-nums">
+                  {lang === 'en'
+                    ? `Incl. UF: ${formatR(liveStats.expectancyR)} · ${liveStats.unfilled} UF excl.`
+                    : lang === 'es'
+                      ? `Incl. UF: ${formatR(liveStats.expectancyR)} · ${liveStats.unfilled} UF excl.`
+                      : `Incl. UF: ${formatR(liveStats.expectancyR)} · ${liveStats.unfilled} UF escl.`}
+                </div>
+                <div className="mt-1 font-mono text-[11px] text-rose-400 tabular-nums">
+                  Max DD: -{liveStats.maxDrawdownR.toFixed(2)} R
                 </div>
               </div>
-              <div className="rounded-lg border border-[#1E2634] bg-[#121721] p-5 shadow-sm">
+
+              {/* 6. Trade / Settimana */}
+              <div className="rounded-lg border border-[#1E2634] bg-[#121721] p-4 shadow-sm">
                 <div className="flex items-center gap-1.5 text-xs font-medium text-slate-400">
-                  <span>{t.journal.avgExpectancy}</span>
+                  <span>
+                    {lang === 'en'
+                      ? 'Trades / Week'
+                      : lang === 'es'
+                        ? 'Trades / Semana'
+                        : 'Trade / Settimana'}
+                  </span>
                   <InfoTooltip
                     align="right"
                     text={
                       lang === 'en'
-                        ? 'Net R ÷ Total Real Journal Trades (excluding PAUSA LAVORO).'
+                        ? 'Average executed trades per calendar week (Mon–Sun) from earliest to latest date in the filtered dataset (minimum 1 week). "Incl. UF" includes unfilled orders.'
                         : lang === 'es'
-                          ? 'R Neto ÷ Total de Trades Reales (excluyendo PAUSA LAVORO).'
-                          : 'R Netto ÷ Totale Trade Journal Reale (esclusa PAUSA LAVORO).'
+                          ? 'Promedio de trades ejecutados por semana calendario (Lun–Dom) desde la primera hasta la última fecha filtrada (mínimo 1 sem.).'
+                          : 'Media di trade eseguiti per settimana di calendario (Lun–Dom) dalla prima all’ultima data del dataset filtrato (minimo 1 sett.). "Incl. UF" include i non fillati.'
                     }
                   />
                 </div>
-                <div className="mt-2 font-mono text-2xl font-bold text-slate-100 tabular-nums">
-                  {formatR(liveStats.expectancyR)}
+                <div className="mt-2 font-mono text-xl font-bold text-slate-100 tabular-nums xl:text-2xl">
+                  {liveStats.avgExecutedTradesPerWeek.toFixed(2)} /{' '}
+                  {lang === 'en' ? 'wk' : lang === 'es' ? 'sem.' : 'sett.'}
                 </div>
-                <div className="mt-1.5 font-mono text-xs text-rose-400 tabular-nums">
-                  Max DD: -{liveStats.maxDrawdownR.toFixed(2)} R
+                <div className="mt-1.5 font-mono text-[11px] text-slate-400 tabular-nums">
+                  Incl. UF: {liveStats.avgTotalTradesPerWeek.toFixed(2)} ·{' '}
+                  {liveStats.calendarWeeksCount}{' '}
+                  {lang === 'en' ? 'wks' : lang === 'es' ? 'sem.' : 'sett.'}
                 </div>
               </div>
             </div>

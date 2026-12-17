@@ -267,6 +267,8 @@ export function calculatePerformanceStats(trades: TradeRecord[]): PerformanceSta
   const monthlyMap = new Map<string, { netR: number; count: number }>();
   const weeklyMap = new Map<string, { netR: number; count: number }>();
   const dailyMap = new Map<string, { netR: number; count: number }>();
+  let firstMondayMs: number | null = null;
+  let lastMondayMs: number | null = null;
 
   const equityPoints: PerformanceStats['equityPoints'] = [
     {
@@ -303,12 +305,12 @@ export function calculatePerformanceStats(trades: TradeRecord[]): PerformanceSta
     if (idx === 0 || deltaR < worstTradeR) worstTradeR = deltaR;
 
     if (deltaR > 0) {
-      grossWinR += deltaR;
+      if (trade.outcome !== 'UNFILLED') grossWinR += deltaR;
       curWinStreak += 1;
       curLossStreak = 0;
       if (curWinStreak > maxConsecutiveWins) maxConsecutiveWins = curWinStreak;
     } else if (deltaR < 0) {
-      grossLossR += Math.abs(deltaR);
+      if (trade.outcome !== 'UNFILLED') grossLossR += Math.abs(deltaR);
       curLossStreak += 1;
       curWinStreak = 0;
       if (curLossStreak > maxConsecutiveLosses) maxConsecutiveLosses = curLossStreak;
@@ -349,6 +351,12 @@ export function calculatePerformanceStats(trades: TradeRecord[]): PerformanceSta
 
       const wBounds = getCalendarWeekBounds(trade.date);
       if (wBounds) {
+        if (firstMondayMs === null || wBounds.mondayMs < firstMondayMs) {
+          firstMondayMs = wBounds.mondayMs;
+        }
+        if (lastMondayMs === null || wBounds.mondayMs > lastMondayMs) {
+          lastMondayMs = wBounds.mondayMs;
+        }
         const wKey = wBounds.weekStart;
         const prevW = weeklyMap.get(wKey) ?? { netR: 0, count: 0 };
         weeklyMap.set(wKey, {
@@ -401,7 +409,7 @@ export function calculatePerformanceStats(trades: TradeRecord[]): PerformanceSta
   const payoffRatio =
     avgLossR > 0 ? roundTo(avgWinR / avgLossR, 2) : avgWinR > 0 ? null : 0;
 
-  // Calendar span in days
+  // Calendar span in days and Mon-Sun calendar weeks (minimum 1 week when trades exist)
   let daysSpan = 0;
   if (ordered.length >= 2) {
     const firstDt = parseIsoDateUtc(ordered[0].date);
@@ -412,6 +420,17 @@ export function calculatePerformanceStats(trades: TradeRecord[]): PerformanceSta
   } else if (ordered.length === 1) {
     daysSpan = 1;
   }
+
+  const calendarWeeksCount =
+    firstMondayMs !== null && lastMondayMs !== null
+      ? Math.max(1, Math.round((lastMondayMs - firstMondayMs) / (7 * 86400000)) + 1)
+      : totalTrades > 0
+        ? 1
+        : 0;
+  const avgExecutedTradesPerWeek =
+    calendarWeeksCount > 0 ? roundTo(executedRelevant / calendarWeeksCount, 2) : 0;
+  const avgTotalTradesPerWeek =
+    calendarWeeksCount > 0 ? roundTo(totalTrades / calendarWeeksCount, 2) : 0;
 
   // Compounded Annual Growth Rate (CAGR %) — requires >= 14 days span
   let cagrPct: number | null = null;
@@ -546,6 +565,9 @@ export function calculatePerformanceStats(trades: TradeRecord[]): PerformanceSta
     maxDrawdownR,
     maxDrawdownPct: roundTo(maxDrawdownPct, 2),
     daysSpan,
+    calendarWeeksCount,
+    avgExecutedTradesPerWeek,
+    avgTotalTradesPerWeek,
     cagrPct,
     sharpeRatio,
     sortinoRatio,
