@@ -11,7 +11,12 @@ import {
   type TradeCategory,
   type TradeRecord,
 } from '../types/trading';
-import { isConsciousSkipTrade, isPausaLavoroTrade } from '../utils/aiDisciplineCoach';
+import {
+  isConsciousSkipTrade,
+  isExecutionVarianceTrade,
+  isExplicitHumanErrorTrade,
+  isPausaLavoroTrade,
+} from '../utils/aiDisciplineCoach';
 import {
   formatDisplayDate,
   formatR,
@@ -319,22 +324,30 @@ export const PeriodDiscrepancyPanel = memo(function PeriodDiscrepancyPanel({
       return 'human_error';
     }
 
+    const simulatedDraftTrade: TradeRecord = {
+      id: 'preview',
+      category: 'live',
+      date: row.date,
+      asset: row.asset,
+      setup: row.setup,
+      bias: draftBias,
+      riskPct: 1,
+      outcome: (draftOutcome || 'BE') as OutcomeType,
+      netR: 0,
+      netReturnPct: 0,
+      executionClassification: draftClassification,
+      notes: draftNotes,
+      createdAt: 0,
+    };
+
+    const simulatedIsVariance =
+      (row.btTrade ? isExecutionVarianceTrade({ ...row.btTrade, notes: draftNotes }) : false) ||
+      isExecutionVarianceTrade(simulatedDraftTrade);
+    if (simulatedIsVariance) return 'feed_variance';
+
     const simulatedHasSkip =
       (row.btTrade ? isConsciousSkipTrade({ ...row.btTrade, notes: draftNotes }) : false) ||
-      isConsciousSkipTrade({
-        id: 'preview',
-        category: 'live',
-        date: row.date,
-        asset: row.asset,
-        setup: row.setup,
-        bias: draftBias,
-        riskPct: 1,
-        outcome: (draftOutcome || 'BE') as OutcomeType,
-        netR: 0,
-        netReturnPct: 0,
-        notes: draftNotes,
-        createdAt: 0,
-      });
+      isConsciousSkipTrade(simulatedDraftTrade);
 
     if (simulatedHasSkip) return 'skip_consapevole';
 
@@ -350,7 +363,8 @@ export const PeriodDiscrepancyPanel = memo(function PeriodDiscrepancyPanel({
       const biasDiffers = normBias(row.btTrade.bias) !== normBias(draftBias);
       const isPositiveOutperformance =
         !biasDiffers &&
-        row.btTrade.netR > 0 &&
+        row.btTrade.outcome !== 'UNFILLED' &&
+        row.btTrade.netR >= 0 &&
         (effectiveLiveOutcome === 'TP' || effectiveLiveOutcome === 'PARZIALE') &&
         roundTo(effectiveLiveNetR - row.btTrade.netR, 2) > 0;
       if (isPositiveOutperformance) return 'outperformance';
@@ -506,8 +520,10 @@ export const PeriodDiscrepancyPanel = memo(function PeriodDiscrepancyPanel({
 
     // Build rows for matched pairs
     pairList.forEach(({ bt, live }) => {
-      const isFeedVariance = live.executionClassification === 'feed_variance';
-      const isExplicitError = live.executionClassification === 'error';
+      const isExplicitError = isExplicitHumanErrorTrade(live);
+      const isFeedVariance =
+        !isExplicitError &&
+        (isExecutionVarianceTrade(live) || isExecutionVarianceTrade(bt));
       const hasSkip =
         !isFeedVariance &&
         !isExplicitError &&
@@ -516,7 +532,8 @@ export const PeriodDiscrepancyPanel = memo(function PeriodDiscrepancyPanel({
       const biasDiffers = normBias(bt.bias) !== normBias(live.bias);
       const outperfDelta =
         !biasDiffers &&
-        bt.netR > 0 &&
+        bt.outcome !== 'UNFILLED' &&
+        bt.netR >= 0 &&
         (live.outcome === 'TP' || live.outcome === 'PARZIALE')
           ? roundTo(live.netR - bt.netR, 2)
           : 0;
@@ -578,8 +595,11 @@ export const PeriodDiscrepancyPanel = memo(function PeriodDiscrepancyPanel({
       });
       if (matchingMissed) linkedMissedIds.add(matchingMissed.id);
 
-      const isFeedVariance = matchingMissed?.executionClassification === 'feed_variance';
-      const isExplicitError = matchingMissed?.executionClassification === 'error';
+      const isExplicitError = matchingMissed ? isExplicitHumanErrorTrade(matchingMissed) : false;
+      const isFeedVariance =
+        !isExplicitError &&
+        (isExecutionVarianceTrade(bt) ||
+          (matchingMissed ? isExecutionVarianceTrade(matchingMissed) : false));
       const isConscious =
         !isFeedVariance &&
         !isExplicitError &&
@@ -626,8 +646,8 @@ export const PeriodDiscrepancyPanel = memo(function PeriodDiscrepancyPanel({
     periodLive.forEach((live) => {
       if (matchedLiveIds.has(live.id)) return;
 
-      const isFeedVariance = live.executionClassification === 'feed_variance';
-      const isExplicitError = live.executionClassification === 'error';
+      const isExplicitError = isExplicitHumanErrorTrade(live);
+      const isFeedVariance = !isExplicitError && isExecutionVarianceTrade(live);
       const isConscious = !isFeedVariance && !isExplicitError && isConsciousSkipTrade(live);
       const isUnfilled = live.outcome === 'UNFILLED';
 

@@ -19,6 +19,10 @@ import {
   type TradeRecord,
 } from '../types/trading';
 import {
+  isConsciousSkipTrade,
+  isExecutionVarianceTrade,
+} from './aiDisciplineCoach';
+import {
   generateTradeId,
   isProgressiveRColumnKey,
   normalizeOutcome,
@@ -698,6 +702,22 @@ export function mergeImportedTradeWithExisting(
           : ARCHIVED_ACCOUNT_ID
       : undefined;
 
+  // PERMANENT RULE — DO NOT REMOVE OR OVERRIDE:
+  // Never overwrite existing account assignments, manual Deviazione tags, or NOTE-based
+  // exclusions (CONSAPEVOLE, PAUSA LAVORO, FESTIVO, execution/broker tick variance) on re-sync.
+  const incomingNotes = (incoming.notes ?? '').trim();
+  const existingNotes = (existing.notes ?? '').trim();
+  const existingHasProtectedNote =
+    existingNotes.length > 0 &&
+    (isConsciousSkipTrade(existing) || isExecutionVarianceTrade(existing));
+  const mergedNotes = incomingNotes
+    ? existingHasProtectedNote &&
+      !isConsciousSkipTrade(incoming) &&
+      !isExecutionVarianceTrade(incoming)
+      ? `${incomingNotes} | ${existingNotes}`
+      : incomingNotes
+    : existingNotes;
+
   const merged: TradeRecord = {
     id: existing.id,
     category,
@@ -740,8 +760,8 @@ export function mergeImportedTradeWithExisting(
           existing.missedReason ||
           (incoming.outcome === 'UNFILLED' ? 'Ordine Non Fillato' : MISSED_REASONS[0])
         : undefined,
-    notes: (incoming.notes ?? '').trim(),
-    tradingViewUrl: (incoming.tradingViewUrl ?? '').trim(),
+    notes: mergedNotes,
+    tradingViewUrl: (incoming.tradingViewUrl ?? '').trim() || (existing.tradingViewUrl ?? '').trim(),
     extraColumns: Object.keys(nextExtra).length > 0 ? nextExtra : undefined,
     createdAt: existing.createdAt,
   };
@@ -2085,6 +2105,13 @@ export function buildTradesFromSheet(
 
     const notesText = String(fieldValues.notes ?? rawRow.NOTE ?? '').trim();
     const finalCategory: TradeCategory = targetCategory;
+    const resolvedExecutionClassification: ExecutionClassification | undefined =
+      finalCategory === 'backtest'
+        ? undefined
+        : executionClassification ??
+          (/\b(?:errore[\s_-]*umano|human[\s_-]*error)\b/i.test(notesText)
+            ? 'error'
+            : undefined);
 
     let setup = 'S1';
     if (setupOverride && setupOverride !== 'AUTO') {
@@ -2188,8 +2215,7 @@ export function buildTradesFromSheet(
       netR,
       rrMax: rrMaxParsed,
       netReturnPct: roundTo(netR * riskPct, 2),
-      executionClassification:
-        finalCategory === 'backtest' ? undefined : executionClassification,
+      executionClassification: resolvedExecutionClassification,
       outperformanceDeltaR:
         outperfDeltaParsed !== null ? roundTo(outperfDeltaParsed, 2) : null,
       missedReason,

@@ -49,10 +49,22 @@ export interface AiCoachAnalysisInput {
   metrics: DisciplineMetrics;
 }
 
+// PERMANENT RULE — DO NOT REMOVE, WEAKEN, OR OVERRIDE IN ANY FUTURE REFACTOR:
+// 1. Work breaks & conscious skips ("PAUSA LAVORO", "TRADE CONSAPEVOLE", "CONSAPEVOLE",
+//    "NON PRESO CONSAPEVOLE", "FESTIVO") are NEVER operational errors.
+// 2. Execution variance due to broker tick/spread ("Broker Tick / Spread Variance" tag or
+//    tolerant NOTE variants below, for both TP and SL) is NEVER an operational error.
+// 3. Positive R deltas vs Backtest (outperformance, e.g. +4.50R vs +4.00R) or differing
+//    valid risk percentages with "None / Exact Match" are NEVER operational errors.
 const CONSCIOUS_SKIP_REGEX =
-  /(?:non[\s_-]+preso[\s_-]+consapevole|consapevole|pausa[\s_-]*lavoro|festiv[oi]?)/i;
+  /(?:non[\s_-]+preso[\s_-]+consapevole|trade[\s_-]+consapevole|consapevole|pausa[\s_-]*lavoro|festiv[oi]?)/i;
+
+const EXECUTION_VARIANCE_REGEX =
+  /(?:execut\w*[\s_-]*(?:varianc\w*|alliance|varianza)|broc?ker[\s_-]*tic(?:k)?s?\b(?:[\s_/-]*spread)?(?:[\s_-]*varianc\w*)?|(?:tick?|tic)[\s_/-]*spread[\s_-]*varianc\w*|tic(?:k)?[\s_-]*varianc\w*|sprea?d[\s_-]*varianc\w*|feed[\s_-]*varianc\w*|filled[\s_-]*(?:per|by|on|at|for)?[\s_-]*(?:1|one|a|un|few|pochi)?[\s_-]*tic(?:k)?s?\b|fillat[oa][\s_-]*(?:per|con|di)?[\s_-]*(?:1|un|pochi)?[\s_-]*tic(?:k)?s?\b|unfill(?:ed)?[\s_-]*bt\b|\bbt[\s_-]*unfill(?:ed)?|\bbt[\s_-]*non[\s_-]*fillat[oa])/i;
 
 const PAUSA_LAVORO_REGEX = /\bpausa[\s_-]*lavoro\b/i;
+
+const EXPLICIT_HUMAN_ERROR_NOTE_REGEX = /\b(?:errore[\s_-]*umano|human[\s_-]*error)\b/i;
 
 const EXPLICIT_MISTAKE_PATTERNS: Array<{ label: string; regex: RegExp }> = [
   {
@@ -77,9 +89,9 @@ const EXPLICIT_MISTAKE_PATTERNS: Array<{ label: string; regex: RegExp }> = [
     regex: /\bdistraz\w*|\britard\w*|\btardi\b|\bperso\b|\blate\b|\bpiazzat[ao]\s*tardi\b/i,
   },
   {
-    label: 'Size / Gestione Emotiva (SL/TP)',
+    label: 'Gestione Emotiva (SL/TP)',
     regex:
-      /\bchius[ao]\s*prima\b|\buscit[ao]\s*prima\b|\bearly\s*exit\b|\bchiusura\s*anticipat\w*|\bspostat[ao]\s*sl\b|\bsize\s*(?:sbagliat\w*|errat\w*)|\bwrong\s*(?:position\s*)?size\b|\bposition\s*size\b|\blotto\s*sbagliat\w*|\bemotiv\w*|\bnoia\b|\bstanch\w*/i,
+      /\bchius[ao]\s*prima\b|\buscit[ao]\s*prima\b|\bearly\s*exit\b|\bchiusura\s*anticipat\w*|\bspostat[ao]\s*sl\b|\bemotiv\w*|\bnoia\b|\bstanch\w*/i,
   },
 ];
 
@@ -95,16 +107,40 @@ function getCombinedTradeText(trade: TradeRecord): string {
     .join(' | ');
 }
 
+export function isExplicitHumanErrorTrade(trade: TradeRecord): boolean {
+  if (trade.executionClassification === 'error') {
+    return true;
+  }
+  if (trade.executionClassification === 'feed_variance') {
+    return false;
+  }
+  const noteText = String(trade.notes ?? '').trim();
+  if (!noteText) return false;
+  return EXPLICIT_HUMAN_ERROR_NOTE_REGEX.test(noteText);
+}
+
 export function isPausaLavoroTrade(trade: TradeRecord): boolean {
   if (
     trade.executionClassification === 'feed_variance' ||
-    trade.executionClassification === 'error'
+    isExplicitHumanErrorTrade(trade)
   ) {
     return false;
   }
   const text = getCombinedTradeText(trade);
   if (!text) return false;
   return PAUSA_LAVORO_REGEX.test(text);
+}
+
+export function isExecutionVarianceTrade(trade: TradeRecord): boolean {
+  if (trade.executionClassification === 'feed_variance') {
+    return true;
+  }
+  if (isExplicitHumanErrorTrade(trade)) {
+    return false;
+  }
+  const text = getCombinedTradeText(trade);
+  if (!text) return false;
+  return EXECUTION_VARIANCE_REGEX.test(text);
 }
 
 export function isConsciousSkipTrade(trade: TradeRecord): boolean {
@@ -114,7 +150,7 @@ export function isConsciousSkipTrade(trade: TradeRecord): boolean {
 }
 
 function detectExplicitMistakeFlags(trade: TradeRecord): string[] {
-  if (isConsciousSkipTrade(trade)) return [];
+  if (isConsciousSkipTrade(trade) || isExecutionVarianceTrade(trade)) return [];
   const text = [trade.notes ?? '', trade.missedReason ?? ''].join(' ').trim();
   if (!text) return [];
   const matched: string[] = [];
@@ -478,21 +514,7 @@ export function computeDisciplineMetrics(params: {
 
   // 1) Evaluate matched Backtest <-> Journal Reale pairs
   matchedPairs.forEach(({ bt, live }) => {
-    if (live.executionClassification === 'feed_variance') {
-      recordBrokerVariance(live, true);
-      events.push({
-        id: live.id,
-        date: live.date,
-        entryTime: live.entryTime ?? '',
-        category: 'live',
-        isError: false,
-        isConsciousSkip: false,
-        createdAt: live.createdAt,
-      });
-      return;
-    }
-
-    if (live.executionClassification === 'error') {
+    if (isExplicitHumanErrorTrade(live)) {
       explicitHumanErrorCount += 1;
       const pairTags = new Set<string>(['Human Error']);
       const mistakeFlags = detectExplicitMistakeFlags(live);
@@ -523,6 +545,20 @@ export function computeDisciplineMetrics(params: {
       return;
     }
 
+    if (isExecutionVarianceTrade(live) || isExecutionVarianceTrade(bt)) {
+      recordBrokerVariance(live, true);
+      events.push({
+        id: live.id,
+        date: live.date,
+        entryTime: live.entryTime ?? '',
+        category: 'live',
+        isError: false,
+        isConsciousSkip: false,
+        createdAt: live.createdAt,
+      });
+      return;
+    }
+
     if (isConsciousSkipTrade(bt) || isConsciousSkipTrade(live)) {
       registerConsciousSkip(isConsciousSkipTrade(live) ? live : bt);
       events.push({
@@ -541,9 +577,11 @@ export function computeDisciplineMetrics(params: {
     const mistakeFlags = detectExplicitMistakeFlags(live);
     mistakeFlags.forEach((f) => pairTags.add(f));
 
+    // PERMANENT RULE: Positive R deltas vs Backtest (including differing valid risk%) are NEVER errors.
     const isPositiveOutperformance =
       normBias(bt.bias) === normBias(live.bias) &&
-      bt.netR > 0 &&
+      bt.outcome !== 'UNFILLED' &&
+      bt.netR >= 0 &&
       (live.outcome === 'TP' || live.outcome === 'PARZIALE') &&
       roundTo(live.netR - bt.netR, 2) > 0;
 
@@ -592,21 +630,7 @@ export function computeDisciplineMetrics(params: {
   sortedLive.forEach((live) => {
     if (matchedLiveIds.has(live.id)) return;
 
-    if (live.executionClassification === 'feed_variance') {
-      recordBrokerVariance(live, true);
-      events.push({
-        id: live.id,
-        date: live.date,
-        entryTime: live.entryTime ?? '',
-        category: 'live',
-        isError: false,
-        isConsciousSkip: false,
-        createdAt: live.createdAt,
-      });
-      return;
-    }
-
-    if (live.executionClassification === 'error') {
+    if (isExplicitHumanErrorTrade(live)) {
       explicitHumanErrorCount += 1;
       const tradeTags = new Set<string>(['Human Error']);
       const mistakeFlags = detectExplicitMistakeFlags(live);
@@ -629,6 +653,20 @@ export function computeDisciplineMetrics(params: {
         entryTime: live.entryTime ?? '',
         category: 'live',
         isError: true,
+        isConsciousSkip: false,
+        createdAt: live.createdAt,
+      });
+      return;
+    }
+
+    if (isExecutionVarianceTrade(live)) {
+      recordBrokerVariance(live, true);
+      events.push({
+        id: live.id,
+        date: live.date,
+        entryTime: live.entryTime ?? '',
+        category: 'live',
+        isError: false,
         isConsciousSkip: false,
         createdAt: live.createdAt,
       });
@@ -716,21 +754,7 @@ export function computeDisciplineMetrics(params: {
     if (matchingMissed) {
       linkedMissedIds.add(matchingMissed.id);
 
-      if (matchingMissed.executionClassification === 'feed_variance') {
-        recordBrokerVariance(matchingMissed, false);
-        events.push({
-          id: matchingMissed.id,
-          date: matchingMissed.date,
-          entryTime: matchingMissed.entryTime ?? '',
-          category: 'missed',
-          isError: false,
-          isConsciousSkip: false,
-          createdAt: matchingMissed.createdAt,
-        });
-        return;
-      }
-
-      if (matchingMissed.executionClassification === 'error') {
+      if (isExplicitHumanErrorTrade(matchingMissed)) {
         explicitHumanErrorCount += 1;
         behavioralMissedCount += 1;
         bumpTag('Human Error');
@@ -743,6 +767,20 @@ export function computeDisciplineMetrics(params: {
           entryTime: matchingMissed.entryTime ?? '',
           category: 'missed',
           isError: true,
+          isConsciousSkip: false,
+          createdAt: matchingMissed.createdAt,
+        });
+        return;
+      }
+
+      if (isExecutionVarianceTrade(matchingMissed) || isExecutionVarianceTrade(bt)) {
+        recordBrokerVariance(matchingMissed, false);
+        events.push({
+          id: matchingMissed.id,
+          date: matchingMissed.date,
+          entryTime: matchingMissed.entryTime ?? '',
+          category: 'missed',
+          isError: false,
           isConsciousSkip: false,
           createdAt: matchingMissed.createdAt,
         });
@@ -803,6 +841,21 @@ export function computeDisciplineMetrics(params: {
       return;
     }
 
+    // No matching Trade Non Preso record: check if Backtest row itself notes execution variance
+    if (isExecutionVarianceTrade(bt)) {
+      recordBrokerVariance(bt, false);
+      events.push({
+        id: bt.id,
+        date: bt.date,
+        entryTime: bt.entryTime ?? '',
+        category: 'backtest',
+        isError: false,
+        isConsciousSkip: false,
+        createdAt: bt.createdAt,
+      });
+      return;
+    }
+
     // No matching Trade Non Preso record: if Live trading is active, it's an unexplained missed Backtest trade
     if (sortedLive.length > 0) {
       behavioralMissedCount += 1;
@@ -823,21 +876,7 @@ export function computeDisciplineMetrics(params: {
   sortedMissed.forEach((m) => {
     if (linkedMissedIds.has(m.id)) return;
 
-    if (m.executionClassification === 'feed_variance') {
-      recordBrokerVariance(m, false);
-      events.push({
-        id: m.id,
-        date: m.date,
-        entryTime: m.entryTime ?? '',
-        category: 'missed',
-        isError: false,
-        isConsciousSkip: false,
-        createdAt: m.createdAt,
-      });
-      return;
-    }
-
-    if (m.executionClassification === 'error') {
+    if (isExplicitHumanErrorTrade(m)) {
       explicitHumanErrorCount += 1;
       behavioralMissedCount += 1;
       bumpTag('Human Error');
@@ -850,6 +889,20 @@ export function computeDisciplineMetrics(params: {
         entryTime: m.entryTime ?? '',
         category: 'missed',
         isError: true,
+        isConsciousSkip: false,
+        createdAt: m.createdAt,
+      });
+      return;
+    }
+
+    if (isExecutionVarianceTrade(m)) {
+      recordBrokerVariance(m, false);
+      events.push({
+        id: m.id,
+        date: m.date,
+        entryTime: m.entryTime ?? '',
+        category: 'missed',
+        isError: false,
         isConsciousSkip: false,
         createdAt: m.createdAt,
       });
@@ -1052,9 +1105,9 @@ export function buildDisciplineCoachPrompt(input: AiCoachAnalysisInput): string 
     .map(
       (tr) =>
         `- [LIVE]${
-          tr.executionClassification === 'feed_variance'
+          isExecutionVarianceTrade(tr)
             ? ' [BROKER TICK / SPREAD VARIANCE]'
-            : tr.executionClassification === 'error'
+            : isExplicitHumanErrorTrade(tr)
               ? ' [HUMAN ERROR]'
               : ''
         } ${tr.date} | ${tr.asset} | ${tr.setup} (${tr.bias}) | ${tr.outcome} (${formatR(
@@ -1065,9 +1118,9 @@ export function buildDisciplineCoachPrompt(input: AiCoachAnalysisInput): string 
   const missedNoteRows = recentMissed.map(
     (tr) =>
       `- [NON PRESO]${
-        tr.executionClassification === 'feed_variance'
+        isExecutionVarianceTrade(tr)
           ? ' [BROKER TICK / SPREAD VARIANCE]'
-          : tr.executionClassification === 'error'
+          : isExplicitHumanErrorTrade(tr)
             ? ' [HUMAN ERROR]'
             : ''
       } ${tr.date} | ${tr.asset} | ${tr.setup} (${tr.bias}) | Esito teorico: ${

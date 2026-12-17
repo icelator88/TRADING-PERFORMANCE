@@ -17,6 +17,10 @@ import {
   roundTo,
   sortTradesChronologically,
 } from '../utils/calculations';
+import {
+  isExecutionVarianceTrade,
+  isExplicitHumanErrorTrade,
+} from '../utils/aiDisciplineCoach';
 import { InfoTooltip } from './InfoTooltip';
 
 interface TradeTableProps {
@@ -573,7 +577,7 @@ export const TradeTable = memo(function TradeTable({
                   >
                     <span className="inline-flex items-center justify-end gap-1.5">
                       <span>{formatR(trade.netR)}</span>
-                      {category !== 'backtest' && trade.executionClassification === 'feed_variance' ? (
+                      {category !== 'backtest' && isExecutionVarianceTrade(trade) ? (
                         <span
                           title="Broker Tick / Spread Variance"
                           className="rounded border border-cyan-500/40 bg-cyan-500/10 px-1.5 py-0.5 text-[10px] font-medium text-cyan-300"
@@ -581,7 +585,7 @@ export const TradeTable = memo(function TradeTable({
                           Tick/Spread Var.
                         </span>
                       ) : null}
-                      {category !== 'backtest' && trade.executionClassification === 'error' ? (
+                      {category !== 'backtest' && isExplicitHumanErrorTrade(trade) ? (
                         <span
                           title="Human Error"
                           className="rounded border border-rose-500/40 bg-rose-500/15 px-1.5 py-0.5 text-[10px] font-medium text-rose-300"

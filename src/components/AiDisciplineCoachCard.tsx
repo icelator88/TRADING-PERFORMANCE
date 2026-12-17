@@ -146,10 +146,10 @@ export const AiDisciplineCoachCard = memo(function AiDisciplineCoachCard({
               align="left"
               text={
                 lang === 'en'
-                  ? 'Starts at 100 and penalizes only Human Error trades (missed entries due to distraction/delays, unplanned extra trades, early manual exits, wrong size, or error tags). Broker Tick / Spread Variance trades and conscious skips are excluded.'
+                  ? 'Starts at 100 and penalizes only Human Error trades (missed entries due to distraction/delays, unplanned extra trades, early manual exits, or error tags). Broker Tick / Spread Variance trades and conscious skips are excluded.'
                   : lang === 'es'
                     ? 'Parte de 100 y penaliza solo trades de Human Error. Excluye Broker Tick / Spread Variance y skips conscientes.'
-                    : 'Parte da 100 e penalizza solo gli Human Error (ritardi, uscite anticipate, size errata, extra fuori piano). Esclude Broker Tick / Spread Variance e skip consapevoli.'
+                    : 'Parte da 100 e penalizza solo gli Human Error (ritardi, uscite anticipate, extra fuori piano). Esclude Broker Tick / Spread Variance e skip consapevoli.'
               }
             />
           </div>
@@ -170,6 +170,10 @@ export const AiDisciplineCoachCard = memo(function AiDisciplineCoachCard({
               ? `${metrics.unforcedErrorsCount} Human Error (${metrics.behavioralMissedCount} non presi · ${metrics.unplannedExtraCount} extra · ${metrics.discrepancyCount} discrepanze · ${metrics.noteDeviationsCount} note)${
                   metrics.consciousSkipsExcludedCount > 0
                     ? ` · ${metrics.consciousSkipsExcludedCount} skip consapevoli esclusi`
+                    : ''
+                }${
+                  metrics.brokerVarianceCount > 0
+                    ? ` · ${metrics.brokerVarianceCount} tick/spread variance esclusi`
                     : ''
                 }`
               : 'Registra trade reali o non presi per il punteggio'}
@@ -275,8 +279,8 @@ export const AiDisciplineCoachCard = memo(function AiDisciplineCoachCard({
               </div>
               <div className="mt-0.5 text-[11px] text-slate-400">
                 {lang === 'en'
-                  ? 'Distraction, late placement, early manual exit, or wrong size'
-                  : 'Distrazione, ritardo, chiusura anticipata, size errata o fuori piano'}
+                  ? 'Distraction, late placement, early manual exit, or error tag'
+                  : 'Distrazione, ritardo, chiusura anticipata o fuori piano'}
               </div>
             </div>
             <div className="text-right font-mono tabular-nums whitespace-nowrap">

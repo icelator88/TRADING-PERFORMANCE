@@ -1646,9 +1646,10 @@ function getTimeDistanceMinutes(a: TradeRecord, b: TradeRecord): number {
 }
 
 /**
+ * PERMANENT RULE — DO NOT REMOVE, WEAKEN, OR OVERRIDE IN ANY FUTURE REFACTOR:
  * Compares winning Journal Reale trades against matched Backtest target R (or explicit targetRR).
- * Any winning live trade whose realized R exceeds its Backtest target R is classified as
- * positive outperformance (never an execution error).
+ * Any winning live trade whose realized R exceeds its Backtest target R (even with a different
+ * valid riskPct) is classified as positive outperformance (never an execution error).
  */
 export function evaluateLiveOutperformanceMap(
   liveTrades: TradeRecord[],
