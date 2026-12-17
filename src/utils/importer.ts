@@ -729,7 +729,9 @@ export function mergeImportedTradeWithExisting(
       ? roundTo(incoming.netReturnPct, 2)
       : 0,
     executionClassification:
-      incoming.executionClassification ?? existing.executionClassification,
+      category === 'backtest'
+        ? undefined
+        : existing.executionClassification ?? incoming.executionClassification,
     outperformanceDeltaR:
       incoming.outperformanceDeltaR ?? existing.outperformanceDeltaR ?? null,
     missedReason:
@@ -1242,7 +1244,10 @@ function resolveHeaderColumns(row: unknown[]): {
       maxIdx = Math.max(maxIdx, idx);
     } else if (
       (label === 'CLASSIFICAZIONE ESECUZIONE' ||
-        label === 'EXECUTION CLASSIFICATION') &&
+        label === 'EXECUTION CLASSIFICATION' ||
+        label === 'DEVIATION' ||
+        label === 'DEVIAZIONE' ||
+        label === 'DEVIATION TAG') &&
       detected.executionClassification === undefined
     ) {
       detected.executionClassification = idx;
@@ -1888,7 +1893,13 @@ export function autoDetectColumnMapping(headers: string[]): Record<string, Mappi
       mapping[h] = 'targetRR';
     } else if (upper === 'OUTPERFORMANCE DELTA R' || upper === 'SOVRAPERFORMANCE') {
       mapping[h] = 'outperformanceDeltaR';
-    } else if (upper === 'CLASSIFICAZIONE ESECUZIONE' || upper === 'EXECUTION CLASSIFICATION') {
+    } else if (
+      upper === 'CLASSIFICAZIONE ESECUZIONE' ||
+      upper === 'EXECUTION CLASSIFICATION' ||
+      upper === 'DEVIATION' ||
+      upper === 'DEVIAZIONE' ||
+      upper === 'DEVIATION TAG'
+    ) {
       mapping[h] = 'executionClassification';
     } else if (upper === 'MOTIVO MANCATO' || upper === 'MOTIVO MANCATO INGRESSO') {
       mapping[h] = 'missedReason';
@@ -2115,18 +2126,20 @@ export function buildTradesFromSheet(
     const resolvedAccountId: AccountId | undefined =
       finalCategory === 'live' || finalCategory === 'missed'
         ? explicitAccountId ??
-          (options?.accountCutoffTimestamp
-            ? resolveAccountIdByCutoffTimestamp(
-                parsedDate,
-                normEntryTime,
-                options.accountCutoffTimestamp,
-              )
-            : options?.defaultAccountId ??
-              resolveAccountIdByCutoffTimestamp(
-                parsedDate,
-                normEntryTime,
-                DEFAULT_ACCOUNT_CUTOFF_TIMESTAMP,
-              ))
+          (options?.defaultAccountId === ARCHIVED_ACCOUNT_ID
+            ? ARCHIVED_ACCOUNT_ID
+            : options?.accountCutoffTimestamp
+              ? resolveAccountIdByCutoffTimestamp(
+                  parsedDate,
+                  normEntryTime,
+                  options.accountCutoffTimestamp,
+                )
+              : options?.defaultAccountId ??
+                resolveAccountIdByCutoffTimestamp(
+                  parsedDate,
+                  normEntryTime,
+                  DEFAULT_ACCOUNT_CUTOFF_TIMESTAMP,
+                ))
         : undefined;
 
     const rowIndex = Number.parseInt(rawRow.__rowIndex ?? '', 10) || idx + 1;
@@ -2175,7 +2188,8 @@ export function buildTradesFromSheet(
       netR,
       rrMax: rrMaxParsed,
       netReturnPct: roundTo(netR * riskPct, 2),
-      executionClassification,
+      executionClassification:
+        finalCategory === 'backtest' ? undefined : executionClassification,
       outperformanceDeltaR:
         outperfDeltaParsed !== null ? roundTo(outperfDeltaParsed, 2) : null,
       missedReason,

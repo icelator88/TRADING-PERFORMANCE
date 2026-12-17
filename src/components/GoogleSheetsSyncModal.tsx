@@ -10,7 +10,15 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import type { GoogleSheetSource, Language, TradeCategory } from '../types/trading';
+import {
+  type AccountId,
+  ARCHIVED_ACCOUNT_ID,
+  DEFAULT_ACTIVE_ACCOUNT_ID,
+  type GoogleSheetSource,
+  type Language,
+  type TradeCategory,
+  TRADING_ACCOUNTS,
+} from '../types/trading';
 import {
   generateGoogleSheetSourceId,
   parseGoogleSheetUrl,
@@ -34,12 +42,21 @@ interface GoogleSheetsSyncModalProps {
   sources: GoogleSheetSource[];
   knownAssets: string[];
   customAssets?: string[];
+  accountCutoffTimestamp?: string;
+  pairedAccountsBySourceId?: Record<string, AccountId>;
   onClose: () => void;
-  onAddSource: (source: GoogleSheetSource) => Promise<void>;
+  onAddSource: (
+    source: GoogleSheetSource,
+    targetAccountId: AccountId,
+  ) => Promise<void>;
   onDeleteSource: (source: GoogleSheetSource) => Promise<void>;
-  onSyncSingle: (source: GoogleSheetSource) => Promise<AssetSyncOutcome>;
+  onSyncSingle: (
+    source: GoogleSheetSource,
+    targetAccountId: AccountId,
+  ) => Promise<AssetSyncOutcome>;
   onSyncAll: (
     onProgress?: (currentIndex: number, total: number, asset: string) => void,
+    targetAccountId?: AccountId,
   ) => Promise<AssetSyncOutcome[]>;
   onOpenNewAssetModal?: (prefillAsset?: string) => void;
 }
@@ -79,6 +96,8 @@ export function GoogleSheetsSyncModal({
   sources,
   knownAssets,
   customAssets = [],
+  accountCutoffTimestamp,
+  pairedAccountsBySourceId = {},
   onClose,
   onAddSource,
   onDeleteSource,
@@ -90,6 +109,9 @@ export function GoogleSheetsSyncModal({
   const [urlInput, setUrlInput] = useState('');
   const [categoryInput, setCategoryInput] = useState<TradeCategory>(
     defaultCategory,
+  );
+  const [targetAccountId, setTargetAccountId] = useState<AccountId>(
+    DEFAULT_ACTIVE_ACCOUNT_ID,
   );
   const [formError, setFormError] = useState('');
   const [savingSource, setSavingSource] = useState(false);
@@ -107,6 +129,7 @@ export function GoogleSheetsSyncModal({
   useEffect(() => {
     if (isOpen) {
       setCategoryInput(defaultCategory);
+      setTargetAccountId(DEFAULT_ACTIVE_ACCOUNT_ID);
       setFormError('');
       setPendingConfirm(null);
     }
@@ -196,7 +219,7 @@ export function GoogleSheetsSyncModal({
 
     setSavingSource(true);
     try {
-      await onAddSource(newSource);
+      await onAddSource(newSource, targetAccountId);
       setAssetInput('');
       setUrlInput('');
     } catch (err) {
@@ -215,7 +238,7 @@ export function GoogleSheetsSyncModal({
     setSyncingId(source.id);
     setFormError('');
     try {
-      const outcome = await onSyncSingle(source);
+      const outcome = await onSyncSingle(source, targetAccountId);
       setOutcomesById((prev) => ({ ...prev, [source.id]: outcome }));
     } finally {
       setSyncingId(null);
@@ -228,9 +251,12 @@ export function GoogleSheetsSyncModal({
     setFormError('');
     setSyncAllProgress(`0/${sources.length}`);
     try {
-      const results = await onSyncAll((idx, total, asset) => {
-        setSyncAllProgress(`${idx}/${total} · ${asset}`);
-      });
+      const results = await onSyncAll(
+        (idx, total, asset) => {
+          setSyncAllProgress(`${idx}/${total} · ${asset}`);
+        },
+        targetAccountId,
+      );
       const nextMap: Record<string, AssetSyncOutcome> = {};
       results.forEach((res) => {
         nextMap[res.sourceId] = res;
@@ -261,6 +287,12 @@ export function GoogleSheetsSyncModal({
   const aggregateAdded = recentOutcomes.reduce((sum, o) => sum + o.added, 0);
   const aggregateUpdated = recentOutcomes.reduce((sum, o) => sum + (o.updated ?? 0), 0);
   const aggregateSkipped = recentOutcomes.reduce((sum, o) => sum + o.skipped, 0);
+
+  const activeTargetAccount =
+    TRADING_ACCOUNTS.find((a) => a.id === targetAccountId) ?? TRADING_ACCOUNTS[0];
+  const formattedCutoffPreview = accountCutoffTimestamp
+    ? accountCutoffTimestamp.replace('T', ' ').slice(0, 16)
+    : '2026-12-16 00:00';
 
   return (
     <div
@@ -308,6 +340,96 @@ export function GoogleSheetsSyncModal({
         </div>
 
         <div className="flex-1 space-y-5 overflow-y-auto p-6 text-xs">
+          {/* Prominent Target Account Selector */}
+          <div className="rounded-lg border border-[#263042] bg-[#0B0E14] p-4 shadow-inner">
+            <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <span className="text-xs font-semibold uppercase tracking-wider text-slate-200">
+                  {lang === 'en'
+                    ? 'Target Account for Sync'
+                    : lang === 'es'
+                      ? 'Cuenta de Destino para Sync'
+                      : 'Conto di Destinazione Sync'}
+                </span>
+                <p className="mt-0.5 text-[11px] text-slate-400">
+                  {lang === 'en'
+                    ? `New Journal/Missed trades go to ${activeTargetAccount.label} (unless sheet "Account" column or cut-off < ${formattedCutoffPreview} applies). Existing trades keep their account & deviation tags.`
+                    : `I nuovi trade (Journal/Non Presi) saranno assegnati a ${activeTargetAccount.label} (salvo colonna "Account" nel foglio o cut-off < ${formattedCutoffPreview}). I trade già salvati non vengono sovrascritti.`}
+                </p>
+              </div>
+              <span className="rounded border border-[#263042] bg-[#121721] px-2 py-0.5 font-mono text-[10px] text-slate-400">
+                {lang === 'en' ? 'Default on open: 100k - Phase 1' : 'Predefinito: 100k - Phase 1'}
+              </span>
+            </div>
+
+            <div
+              role="radiogroup"
+              aria-label={lang === 'en' ? 'Target sync account' : 'Conto di destinazione sync'}
+              className="grid grid-cols-1 gap-2 sm:grid-cols-2"
+            >
+              {TRADING_ACCOUNTS.map((acc) => {
+                const isSelected = targetAccountId === acc.id;
+                const isActiveAccount = acc.id === DEFAULT_ACTIVE_ACCOUNT_ID;
+                return (
+                  <button
+                    key={acc.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={isSelected}
+                    disabled={isBusy}
+                    onClick={() => setTargetAccountId(acc.id)}
+                    className={`flex items-center justify-between gap-3 rounded-lg border px-4 py-3 text-left transition-all disabled:opacity-50 ${
+                      isSelected
+                        ? isActiveAccount
+                          ? 'border-emerald-500/70 bg-emerald-500/15 text-emerald-100 shadow-sm ring-1 ring-emerald-500/40'
+                          : 'border-amber-500/65 bg-amber-500/15 text-amber-100 shadow-sm ring-1 ring-amber-500/35'
+                        : 'border-[#263042] bg-[#121721] text-slate-300 hover:border-[#34425B] hover:bg-[#171E2B]'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2.5">
+                      <span
+                        className={`h-2.5 w-2.5 shrink-0 rounded-full ${
+                          isSelected
+                            ? isActiveAccount
+                              ? 'bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.75)]'
+                              : 'bg-amber-400 shadow-[0_0_8px_rgba(251,191,36,0.65)]'
+                            : 'bg-slate-600'
+                        }`}
+                      />
+                      <div>
+                        <div className="text-sm font-semibold tracking-tight">
+                          {acc.label}
+                        </div>
+                        <div className="text-[10px] text-slate-400">
+                          {isActiveAccount
+                            ? lang === 'en'
+                              ? 'Active prop challenge · Cutoff >= 16/12/2026'
+                              : 'Conto attivo · Cut-off >= 16/12/2026'
+                            : lang === 'en'
+                              ? 'Previous closed account'
+                              : 'Conto precedente archiviato'}
+                        </div>
+                      </div>
+                    </div>
+                    <span
+                      className={`shrink-0 rounded border px-2 py-0.5 font-mono text-[10px] font-semibold uppercase ${
+                        isActiveAccount
+                          ? isSelected
+                            ? 'border-emerald-400/50 bg-emerald-500/20 text-emerald-200'
+                            : 'border-[#263042] bg-[#0B0E14] text-slate-400'
+                          : isSelected
+                            ? 'border-amber-400/50 bg-amber-500/20 text-amber-200'
+                            : 'border-[#263042] bg-[#0B0E14] text-slate-400'
+                      }`}
+                    >
+                      {isActiveAccount ? 'ATTIVO' : 'ARCHIVED'}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
           {/* Sharing Note */}
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-sky-500/25 bg-sky-500/5 px-3.5 py-2.5 text-[11px] text-sky-200/90">
             <span>
@@ -329,9 +451,24 @@ export function GoogleSheetsSyncModal({
             className="rounded-lg border border-[#1E2634] bg-[#0B0E14] p-4"
           >
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-              <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-300">
-                Aggiungi Collegamento Asset
-              </h3>
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-300">
+                  Aggiungi Collegamento Asset
+                </h3>
+                <span
+                  className={`rounded border px-2 py-0.5 font-mono text-[10px] font-medium ${
+                    categoryInput === 'backtest'
+                      ? 'border-indigo-500/35 bg-indigo-500/10 text-indigo-300'
+                      : targetAccountId === ARCHIVED_ACCOUNT_ID
+                        ? 'border-amber-500/40 bg-amber-500/10 text-amber-300'
+                        : 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
+                  }`}
+                >
+                  {categoryInput === 'backtest'
+                    ? 'Backtest (baseline condivisa)'
+                    : `Abbinato a: ${activeTargetAccount.label}`}
+                </span>
+              </div>
               <div className="flex items-center gap-2.5">
                 {onOpenNewAssetModal ? (
                   <button
@@ -525,6 +662,19 @@ export function GoogleSheetsSyncModal({
                                   ? 'Trade Non Presi'
                                   : 'Backtest'}
                             </span>
+                            {src.category !== 'backtest' && pairedAccountsBySourceId[src.id] ? (
+                              <span
+                                className={`rounded border px-2 py-0.5 font-mono text-[10px] font-medium ${
+                                  pairedAccountsBySourceId[src.id] === ARCHIVED_ACCOUNT_ID
+                                    ? 'border-amber-500/35 bg-amber-500/10 text-amber-300'
+                                    : 'border-emerald-500/35 bg-emerald-500/10 text-emerald-300'
+                                }`}
+                              >
+                                {TRADING_ACCOUNTS.find(
+                                  (a) => a.id === pairedAccountsBySourceId[src.id],
+                                )?.label ?? pairedAccountsBySourceId[src.id]}
+                              </span>
+                            ) : null}
                             {src.lastSyncedAt ? (
                               <span className="font-mono text-[10px] text-slate-500">
                                 Ultimo sync: {formatSyncTimestamp(src.lastSyncedAt)}
@@ -683,10 +833,15 @@ export function GoogleSheetsSyncModal({
                       ? 'Trade Non Presi'
                       : 'Backtest'}
                   )
+                  {pendingConfirm.source.category !== 'backtest'
+                    ? ` · Conto: ${activeTargetAccount.label}`
+                    : ''}
                 </span>
               ) : (
                 <span className="mt-2 block font-mono text-[11px] text-sky-300">
-                  {sources.length} {lang === 'en' ? 'saved sheets' : 'fogli salvati'}
+                  {sources.length} {lang === 'en' ? 'saved sheets' : 'fogli salvati'} ·{' '}
+                  {lang === 'en' ? 'Target account:' : 'Conto target:'}{' '}
+                  {activeTargetAccount.label}
                 </span>
               )}
             </p>

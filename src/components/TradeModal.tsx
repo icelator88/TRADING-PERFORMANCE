@@ -104,7 +104,9 @@ export function TradeModal({
       setNotes(editingTrade.notes || '');
       setTradingViewUrl(editingTrade.tradingViewUrl || '');
       setExecutionClassification(
-        editingTrade.category === 'live' ? editingTrade.executionClassification : undefined,
+        editingTrade.category !== 'backtest'
+          ? (editingTrade.executionClassification ?? 'aligned')
+          : undefined,
       );
     } else {
       setCategory(initialCategory);
@@ -164,7 +166,7 @@ export function TradeModal({
     netR: Number(netR) || 0,
     rrMax: rrMax ? Number(rrMax) : null,
     netReturnPct: 0,
-    executionClassification: category === 'live' ? executionClassification : undefined,
+    executionClassification: category !== 'backtest' ? executionClassification : undefined,
     outperformanceDeltaR: editingTrade?.outperformanceDeltaR ?? null,
     missedReason: category === 'missed' ? missedReason : undefined,
     notes,
@@ -185,7 +187,7 @@ export function TradeModal({
       category: effectiveCategory,
       accountId: effectiveCategory === 'backtest' ? undefined : accountId,
       executionClassification:
-        effectiveCategory === 'live' ? executionClassification : undefined,
+        effectiveCategory !== 'backtest' ? executionClassification : undefined,
       isMissed: effectiveCategory === 'missed',
       id: editingTrade?.id || generateTradeId(effectiveCategory.slice(0, 2)),
       asset: asset.trim().toUpperCase(),
@@ -253,7 +255,7 @@ export function TradeModal({
                 onChange={(e) => {
                   const nextCat = e.target.value as TradeCategory;
                   setCategory(nextCat);
-                  if (nextCat !== 'live') {
+                  if (nextCat === 'backtest') {
                     setExecutionClassification(undefined);
                   }
                   if (nextCat !== 'backtest' && outcome === 'PARZIALE') {
@@ -310,7 +312,7 @@ export function TradeModal({
           </div>
 
           {category !== 'backtest' ? (
-            <div className={category === 'live' ? 'grid grid-cols-1 gap-4 sm:grid-cols-2' : ''}>
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div>
                 <label className="mb-1.5 block font-medium text-slate-300">
                   Conto
@@ -328,28 +330,27 @@ export function TradeModal({
                   ))}
                 </select>
               </div>
-              {category === 'live' ? (
-                <div>
-                  <label className="mb-1.5 block font-medium text-slate-300">
-                    Classificazione Esecuzione
-                  </label>
-                  <select
-                    aria-label="Classificazione Esecuzione"
-                    value={executionClassification ?? ''}
-                    onChange={(e) => {
-                      const val = e.target.value as ExecutionClassification | '';
-                      setExecutionClassification(val === '' ? undefined : val);
-                    }}
-                    className="w-full rounded-md border border-[#263042] bg-[#0B0E14] px-3 py-2 font-medium text-slate-100"
-                  >
-                    <option value="">Normale (Esecuzione standard)</option>
-                    <option value="feed_variance">Feed Variance (Prop Fill)</option>
-                    {executionClassification === 'outperformance' ? (
-                      <option value="outperformance">Outperformance (+R)</option>
-                    ) : null}
-                  </select>
-                </div>
-              ) : null}
+              <div>
+                <label className="mb-1.5 block font-medium text-slate-300">
+                  Deviazione vs Backtest
+                </label>
+                <select
+                  aria-label="Deviazione vs Backtest"
+                  value={executionClassification ?? 'aligned'}
+                  onChange={(e) => {
+                    const val = e.target.value as ExecutionClassification;
+                    setExecutionClassification(val);
+                  }}
+                  className="w-full rounded-md border border-[#263042] bg-[#0B0E14] px-3 py-2 font-medium text-slate-100"
+                >
+                  <option value="aligned">None / Exact Match</option>
+                  <option value="feed_variance">Broker Tick / Spread Variance</option>
+                  <option value="error">Human Error</option>
+                  {executionClassification === 'outperformance' ? (
+                    <option value="outperformance">Outperformance (+R)</option>
+                  ) : null}
+                </select>
+              </div>
             </div>
           ) : null}
 

@@ -39,6 +39,7 @@ type DiscrepancyKind =
   | 'mancato'
   | 'fuori_piano'
   | 'esito_diverso'
+  | 'human_error'
   | 'outperformance'
   | 'feed_variance'
   | 'allineato'
@@ -55,6 +56,7 @@ interface PeriodComparisonRow {
   liveBias: string | null;
   btTrade: TradeRecord | null;
   liveTrade: TradeRecord | null;
+  missedTrade?: TradeRecord | null;
   discrepancyKind: DiscrepancyKind;
   outperformanceDeltaR?: number | null;
   isDiscrepancy: boolean;
@@ -148,7 +150,8 @@ export const PeriodDiscrepancyPanel = memo(function PeriodDiscrepancyPanel({
   const [draftBias, setDraftBias] = useState<BiasType>('LONG');
   const [draftOutcome, setDraftOutcome] = useState<OutcomeType | ''>('');
   const [draftNetR, setDraftNetR] = useState<string>('0');
-  const [draftFeedVariance, setDraftFeedVariance] = useState<boolean>(false);
+  const [draftClassification, setDraftClassification] =
+    useState<ExecutionClassification>('aligned');
   const [draftNotes, setDraftNotes] = useState<string>('');
   const [draftUrl, setDraftUrl] = useState<string>('');
   const [savingRowKey, setSavingRowKey] = useState<string | null>(null);
@@ -165,13 +168,13 @@ export const PeriodDiscrepancyPanel = memo(function PeriodDiscrepancyPanel({
     if (row.liveTrade) {
       setDraftOutcome(row.liveTrade.outcome);
       setDraftNetR(String(row.liveTrade.netR));
-      setDraftFeedVariance(row.liveTrade.executionClassification === 'feed_variance');
+      setDraftClassification(row.liveTrade.executionClassification ?? 'aligned');
       setDraftNotes(row.liveTrade.notes ?? '');
       setDraftUrl(row.liveTrade.tradingViewUrl ?? row.btTrade?.tradingViewUrl ?? '');
     } else {
       setDraftOutcome('');
       setDraftNetR('0');
-      setDraftFeedVariance(false);
+      setDraftClassification(row.missedTrade?.executionClassification ?? 'aligned');
       setDraftNotes(row.notes ?? '');
       setDraftUrl(row.btTrade?.tradingViewUrl ?? '');
     }
@@ -244,18 +247,13 @@ export const PeriodDiscrepancyPanel = memo(function PeriodDiscrepancyPanel({
           ? row.liveTrade.riskPct
           : 1;
         const nextOutcome = (draftOutcome || row.liveTrade.outcome) as OutcomeType;
-        const nextExecutionClassification: ExecutionClassification | undefined = draftFeedVariance
-          ? 'feed_variance'
-          : row.liveTrade.executionClassification === 'feed_variance'
-            ? undefined
-            : row.liveTrade.executionClassification;
         const updatedLive: TradeRecord = {
           ...row.liveTrade,
           bias: draftBias,
           outcome: nextOutcome,
           netR: cleanNetR,
           netReturnPct: roundTo(cleanNetR * riskPct, 2),
-          executionClassification: nextExecutionClassification,
+          executionClassification: draftClassification,
           notes: trimmedNotes,
           tradingViewUrl: trimmedUrl,
         };
@@ -275,12 +273,21 @@ export const PeriodDiscrepancyPanel = memo(function PeriodDiscrepancyPanel({
             outcome: draftOutcome,
             netR: cleanNetR,
             netReturnPct: roundTo(cleanNetR * riskPct, 2),
-            executionClassification: draftFeedVariance ? 'feed_variance' : undefined,
+            executionClassification: draftClassification,
             notes: trimmedNotes,
             tradingViewUrl: trimmedUrl,
             createdAt: Date.now(),
           };
           await onSaveTrade(newLive);
+        } else if (row.missedTrade) {
+          const updatedMissed: TradeRecord = {
+            ...row.missedTrade,
+            bias: draftBias,
+            executionClassification: draftClassification,
+            notes: trimmedNotes,
+            tradingViewUrl: trimmedUrl,
+          };
+          await onSaveTrade(updatedMissed);
         } else {
           const updatedBt: TradeRecord = {
             ...row.btTrade,
@@ -305,6 +312,13 @@ export const PeriodDiscrepancyPanel = memo(function PeriodDiscrepancyPanel({
   };
 
   const computePreviewDiscrepancyKind = (row: PeriodComparisonRow): DiscrepancyKind => {
+    if (draftClassification === 'feed_variance') {
+      return 'feed_variance';
+    }
+    if (draftClassification === 'error') {
+      return 'human_error';
+    }
+
     const simulatedHasSkip =
       (row.btTrade ? isConsciousSkipTrade({ ...row.btTrade, notes: draftNotes }) : false) ||
       isConsciousSkipTrade({
@@ -323,9 +337,6 @@ export const PeriodDiscrepancyPanel = memo(function PeriodDiscrepancyPanel({
       });
 
     if (simulatedHasSkip) return 'skip_consapevole';
-    if (draftFeedVariance && (row.liveTrade !== null || draftOutcome !== '')) {
-      return 'feed_variance';
-    }
 
     if (row.btTrade && (row.liveTrade || draftOutcome !== '')) {
       const effectiveLiveOutcome = (draftOutcome || row.liveTrade?.outcome || 'BE') as OutcomeType;
@@ -372,7 +383,7 @@ export const PeriodDiscrepancyPanel = memo(function PeriodDiscrepancyPanel({
     }
   };
 
-  const { allRows, discrepancyRows, counts, periodBtNetR, periodLiveNetR } = useMemo(() => {
+  const { allRows, discrepancyRows, counts, feedVarianceNetR, periodBtNetR, periodLiveNetR } = useMemo(() => {
     const matchesPeriod = (dateStr: string) => {
       if (!selectedPeriod) return false;
       if (pnlMode === 'monthly') return dateStr.slice(0, 7) === selectedPeriod;
@@ -384,7 +395,15 @@ export const PeriodDiscrepancyPanel = memo(function PeriodDiscrepancyPanel({
       return {
         allRows: [] as PeriodComparisonRow[],
         discrepancyRows: [] as PeriodComparisonRow[],
-        counts: { mancato: 0, fuoriPiano: 0, esitoDiverso: 0, allineato: 0 },
+        counts: {
+          mancato: 0,
+          fuoriPiano: 0,
+          esitoDiverso: 0,
+          humanError: 0,
+          feedVariance: 0,
+          allineato: 0,
+        },
+        feedVarianceNetR: 0,
         periodBtNetR: 0,
         periodLiveNetR: 0,
       };
@@ -487,8 +506,12 @@ export const PeriodDiscrepancyPanel = memo(function PeriodDiscrepancyPanel({
 
     // Build rows for matched pairs
     pairList.forEach(({ bt, live }) => {
-      const hasSkip = isConsciousSkipTrade(bt) || isConsciousSkipTrade(live);
-      const isFeedVariance = !hasSkip && live.executionClassification === 'feed_variance';
+      const isFeedVariance = live.executionClassification === 'feed_variance';
+      const isExplicitError = live.executionClassification === 'error';
+      const hasSkip =
+        !isFeedVariance &&
+        !isExplicitError &&
+        (isConsciousSkipTrade(bt) || isConsciousSkipTrade(live));
       const outcomeDiffers = bt.outcome !== live.outcome;
       const biasDiffers = normBias(bt.bias) !== normBias(live.bias);
       const outperfDelta =
@@ -497,19 +520,26 @@ export const PeriodDiscrepancyPanel = memo(function PeriodDiscrepancyPanel({
         (live.outcome === 'TP' || live.outcome === 'PARZIALE')
           ? roundTo(live.netR - bt.netR, 2)
           : 0;
-      const isPositiveOutperformance = !hasSkip && !isFeedVariance && outperfDelta > 0;
+      const isPositiveOutperformance =
+        !hasSkip && !isFeedVariance && !isExplicitError && outperfDelta > 0;
       const isDiscrepancy =
-        !hasSkip && !isFeedVariance && !isPositiveOutperformance && (outcomeDiffers || biasDiffers);
+        isExplicitError ||
+        (!hasSkip &&
+          !isFeedVariance &&
+          !isPositiveOutperformance &&
+          (outcomeDiffers || biasDiffers));
 
-      const discrepancyKind: DiscrepancyKind = hasSkip
-        ? 'skip_consapevole'
-        : isFeedVariance
-          ? 'feed_variance'
-          : isPositiveOutperformance
-            ? 'outperformance'
-            : isDiscrepancy
-              ? 'esito_diverso'
-              : 'allineato';
+      const discrepancyKind: DiscrepancyKind = isFeedVariance
+        ? 'feed_variance'
+        : isExplicitError
+          ? 'human_error'
+          : hasSkip
+            ? 'skip_consapevole'
+            : isPositiveOutperformance
+              ? 'outperformance'
+              : isDiscrepancy
+                ? 'esito_diverso'
+                : 'allineato';
 
       const noteParts = [live.notes?.trim(), bt.notes?.trim()].filter(
         (v, idx, arr): v is string => Boolean(v) && arr.indexOf(v) === idx,
@@ -548,16 +578,24 @@ export const PeriodDiscrepancyPanel = memo(function PeriodDiscrepancyPanel({
       });
       if (matchingMissed) linkedMissedIds.add(matchingMissed.id);
 
+      const isFeedVariance = matchingMissed?.executionClassification === 'feed_variance';
+      const isExplicitError = matchingMissed?.executionClassification === 'error';
       const isConscious =
-        isConsciousSkipTrade(bt) ||
-        (matchingMissed ? isConsciousSkipTrade(matchingMissed) : false);
+        !isFeedVariance &&
+        !isExplicitError &&
+        (isConsciousSkipTrade(bt) ||
+          (matchingMissed ? isConsciousSkipTrade(matchingMissed) : false));
       const isBtUnfilled = bt.outcome === 'UNFILLED';
 
-      const discrepancyKind: DiscrepancyKind = isConscious
-        ? 'skip_consapevole'
-        : isBtUnfilled
-          ? 'unfilled'
-          : 'mancato';
+      const discrepancyKind: DiscrepancyKind = isFeedVariance
+        ? 'feed_variance'
+        : isExplicitError
+          ? 'human_error'
+          : isConscious
+            ? 'skip_consapevole'
+            : isBtUnfilled
+              ? 'unfilled'
+              : 'mancato';
 
       const noteText =
         bt.notes?.trim() ||
@@ -575,8 +613,9 @@ export const PeriodDiscrepancyPanel = memo(function PeriodDiscrepancyPanel({
         liveBias: null,
         btTrade: bt,
         liveTrade: null,
+        missedTrade: matchingMissed ?? null,
         discrepancyKind,
-        isDiscrepancy: !isConscious && !isBtUnfilled,
+        isDiscrepancy: isExplicitError || (!isConscious && !isFeedVariance && !isBtUnfilled),
         notes: noteText,
         btUrl: safeTradingViewUrl(bt.tradingViewUrl) ?? safeTradingViewUrl(matchingMissed?.tradingViewUrl),
         liveUrl: null,
@@ -587,17 +626,20 @@ export const PeriodDiscrepancyPanel = memo(function PeriodDiscrepancyPanel({
     periodLive.forEach((live) => {
       if (matchedLiveIds.has(live.id)) return;
 
-      const isConscious = isConsciousSkipTrade(live);
-      const isFeedVariance = !isConscious && live.executionClassification === 'feed_variance';
+      const isFeedVariance = live.executionClassification === 'feed_variance';
+      const isExplicitError = live.executionClassification === 'error';
+      const isConscious = !isFeedVariance && !isExplicitError && isConsciousSkipTrade(live);
       const isUnfilled = live.outcome === 'UNFILLED';
 
-      const discrepancyKind: DiscrepancyKind = isConscious
-        ? 'skip_consapevole'
-        : isFeedVariance
-          ? 'feed_variance'
-          : isUnfilled
-            ? 'unfilled'
-            : 'fuori_piano';
+      const discrepancyKind: DiscrepancyKind = isFeedVariance
+        ? 'feed_variance'
+        : isExplicitError
+          ? 'human_error'
+          : isConscious
+            ? 'skip_consapevole'
+            : isUnfilled
+              ? 'unfilled'
+              : 'fuori_piano';
 
       rows.push({
         rowKey: `live_${live.id}`,
@@ -610,7 +652,7 @@ export const PeriodDiscrepancyPanel = memo(function PeriodDiscrepancyPanel({
         btTrade: null,
         liveTrade: live,
         discrepancyKind,
-        isDiscrepancy: !isConscious && !isFeedVariance && !isUnfilled,
+        isDiscrepancy: isExplicitError || (!isConscious && !isFeedVariance && !isUnfilled),
         notes: live.notes?.trim() || '',
         btUrl: null,
         liveUrl: safeTradingViewUrl(live.tradingViewUrl),
@@ -624,6 +666,11 @@ export const PeriodDiscrepancyPanel = memo(function PeriodDiscrepancyPanel({
     });
 
     const discRows = rows.filter((r) => r.isDiscrepancy);
+    const feedVarianceRows = rows.filter((r) => r.discrepancyKind === 'feed_variance');
+    const feedVarR = feedVarianceRows.reduce(
+      (acc, r) => acc + (r.liveTrade && Number.isFinite(r.liveTrade.netR) ? r.liveTrade.netR : 0),
+      0,
+    );
     const btSum = periodBt.reduce((acc, tr) => acc + (Number.isFinite(tr.netR) ? tr.netR : 0), 0);
     const liveSum = periodLive
       .filter((tr) => !isPausaLavoroTrade(tr))
@@ -636,12 +683,15 @@ export const PeriodDiscrepancyPanel = memo(function PeriodDiscrepancyPanel({
         mancato: discRows.filter((r) => r.discrepancyKind === 'mancato').length,
         fuoriPiano: discRows.filter((r) => r.discrepancyKind === 'fuori_piano').length,
         esitoDiverso: discRows.filter((r) => r.discrepancyKind === 'esito_diverso').length,
+        humanError: discRows.filter((r) => r.discrepancyKind === 'human_error').length,
+        feedVariance: feedVarianceRows.length,
         allineato: rows.filter(
           (r) =>
             r.discrepancyKind === 'allineato' ||
             r.discrepancyKind === 'outperformance',
         ).length,
       },
+      feedVarianceNetR: roundTo(feedVarR, 2),
       periodBtNetR: Math.round(btSum * 100) / 100,
       periodLiveNetR: Math.round(liveSum * 100) / 100,
     };
@@ -670,6 +720,12 @@ export const PeriodDiscrepancyPanel = memo(function PeriodDiscrepancyPanel({
             {lang === 'en' ? 'Outcome Diff' : 'Esito Diverso'}
           </span>
         );
+      case 'human_error':
+        return (
+          <span className="inline-flex items-center rounded border border-rose-500/45 bg-rose-500/15 px-2 py-0.5 font-mono text-[10px] font-semibold text-rose-300 whitespace-nowrap">
+            Human Error
+          </span>
+        );
       case 'outperformance':
         return (
           <span className="inline-flex items-center rounded border border-emerald-500/45 bg-emerald-500/15 px-2 py-0.5 font-mono text-[10px] font-semibold text-emerald-300 whitespace-nowrap">
@@ -681,8 +737,8 @@ export const PeriodDiscrepancyPanel = memo(function PeriodDiscrepancyPanel({
         );
       case 'feed_variance':
         return (
-          <span className="inline-flex items-center rounded border border-slate-500/40 bg-slate-500/15 px-2 py-0.5 font-mono text-[10px] font-medium text-slate-300 whitespace-nowrap">
-            Feed Variance
+          <span className="inline-flex items-center rounded border border-cyan-500/40 bg-cyan-500/10 px-2 py-0.5 font-mono text-[10px] font-medium text-cyan-300 whitespace-nowrap">
+            Broker Tick / Spread Variance
           </span>
         );
       case 'skip_consapevole':
@@ -814,6 +870,15 @@ export const PeriodDiscrepancyPanel = memo(function PeriodDiscrepancyPanel({
             </span>
             <span>
               Esito Diverso: <span className="font-semibold text-rose-300">{counts.esitoDiverso}</span>
+            </span>
+            <span>
+              Human Error: <span className="font-semibold text-rose-300">{counts.humanError}</span>
+            </span>
+            <span>
+              Tick/Spread Var:{' '}
+              <span className="font-semibold text-cyan-300">
+                {counts.feedVariance} ({formatR(feedVarianceNetR)})
+              </span>
             </span>
             <span>
               Allineati: <span className="font-semibold text-emerald-300">{counts.allineato}</span>
@@ -984,16 +1049,25 @@ export const PeriodDiscrepancyPanel = memo(function PeriodDiscrepancyPanel({
                               />
                             ) : null}
                           </div>
-                          {draftOutcome !== '' || row.liveTrade !== null ? (
-                            <label className="inline-flex cursor-pointer items-center gap-1.5 text-[10px] text-slate-300">
-                              <input
-                                type="checkbox"
-                                checked={draftFeedVariance}
-                                onChange={(e) => setDraftFeedVariance(e.target.checked)}
-                                className="h-3 w-3 rounded border-[#263042] bg-[#0B0E14] accent-slate-400"
-                              />
-                              <span>Feed Variance (Prop Fill)</span>
-                            </label>
+                          {draftOutcome !== '' || row.liveTrade !== null || row.missedTrade !== null ? (
+                            <select
+                              aria-label="Classificazione Deviazione"
+                              value={draftClassification}
+                              onChange={(e) =>
+                                setDraftClassification(
+                                  e.target.value as ExecutionClassification,
+                                )
+                              }
+                              onKeyDown={(e) => handleEditKeyDown(e, row)}
+                              className="rounded border border-[#263042] bg-[#0B0E14] px-2 py-1 text-[10px] font-medium text-slate-200 focus:border-sky-500 focus:outline-none"
+                            >
+                              <option value="aligned">None / Exact Match</option>
+                              <option value="feed_variance">Broker Tick / Spread Variance</option>
+                              <option value="error">Human Error</option>
+                              {draftClassification === 'outperformance' ? (
+                                <option value="outperformance">Outperformance (+R)</option>
+                              ) : null}
+                            </select>
                           ) : null}
                         </div>
                       ) : (

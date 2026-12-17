@@ -6,7 +6,7 @@ import {
   type LastMistakeInfo,
   requestAiDisciplineCoachFeedback,
 } from '../utils/aiDisciplineCoach';
-import { formatDisplayDate } from '../utils/calculations';
+import { formatDisplayDate, formatR } from '../utils/calculations';
 import { InfoTooltip } from './InfoTooltip';
 
 interface AiDisciplineCoachCardProps {
@@ -146,10 +146,10 @@ export const AiDisciplineCoachCard = memo(function AiDisciplineCoachCard({
               align="left"
               text={
                 lang === 'en'
-                  ? 'Starts at 100 and deducts penalties for behavioral missed trades, unplanned extra trades, Backtest vs Real discrepancies, and execution-mistake notes. Conscious skips (CONSAPEVOLE / PAUSA LAVORO) are excluded.'
+                  ? 'Starts at 100 and penalizes only Human Error trades (missed entries due to distraction/delays, unplanned extra trades, early manual exits, wrong size, or error tags). Broker Tick / Spread Variance trades and conscious skips are excluded.'
                   : lang === 'es'
-                    ? 'Parte de 100 y penaliza trades perdidos por conducta, trades extra fuera de plan, discrepancias y notas de error. Excluye skips CONSAPEVOLE / PAUSA LAVORO.'
-                    : 'Parte da 100 e penalizza trade mancati comportamentali, extra fuori piano, discrepanze Backtest vs Reale e note di errore. Esclude gli skip CONSAPEVOLE e PAUSA LAVORO.'
+                    ? 'Parte de 100 y penaliza solo trades de Human Error. Excluye Broker Tick / Spread Variance y skips conscientes.'
+                    : 'Parte da 100 e penalizza solo gli Human Error (ritardi, uscite anticipate, size errata, extra fuori piano). Esclude Broker Tick / Spread Variance e skip consapevoli.'
               }
             />
           </div>
@@ -167,7 +167,7 @@ export const AiDisciplineCoachCard = memo(function AiDisciplineCoachCard({
           </div>
           <div className="mt-1.5 font-mono text-[11px] text-slate-500 tabular-nums">
             {metrics.hasData
-              ? `${metrics.unforcedErrorsCount} errori reali (${metrics.behavioralMissedCount} non presi · ${metrics.unplannedExtraCount} extra · ${metrics.discrepancyCount} discrepanze · ${metrics.noteDeviationsCount} note)${
+              ? `${metrics.unforcedErrorsCount} Human Error (${metrics.behavioralMissedCount} non presi · ${metrics.unplannedExtraCount} extra · ${metrics.discrepancyCount} discrepanze · ${metrics.noteDeviationsCount} note)${
                   metrics.consciousSkipsExcludedCount > 0
                     ? ` · ${metrics.consciousSkipsExcludedCount} skip consapevoli esclusi`
                     : ''
@@ -266,8 +266,66 @@ export const AiDisciplineCoachCard = memo(function AiDisciplineCoachCard({
         </div>
       </div>
 
+      {metrics.hasData ? (
+        <div className="mt-4 grid grid-cols-1 gap-3 border-t border-[#1E2634] pt-3.5 sm:grid-cols-2">
+          <div className="flex items-center justify-between gap-3 rounded-md border border-[#1E2634] bg-[#0B0E14] px-3.5 py-2.5 text-xs">
+            <div>
+              <div className="font-semibold text-rose-300">
+                Human Error (Discipline Penalty)
+              </div>
+              <div className="mt-0.5 text-[11px] text-slate-400">
+                {lang === 'en'
+                  ? 'Distraction, late placement, early manual exit, or wrong size'
+                  : 'Distrazione, ritardo, chiusura anticipata, size errata o fuori piano'}
+              </div>
+            </div>
+            <div className="text-right font-mono tabular-nums whitespace-nowrap">
+              <div className="font-bold text-rose-300">
+                {metrics.unforcedErrorsCount}{' '}
+                {metrics.unforcedErrorsCount === 1 ? 'trade' : 'trade'}
+              </div>
+              <div className="text-[11px] text-slate-400">
+                {formatR(metrics.humanErrorNetR)}
+              </div>
+            </div>
+          </div>
+
+          <div className="flex items-center justify-between gap-3 rounded-md border border-cyan-500/25 bg-[#0B0E14] px-3.5 py-2.5 text-xs">
+            <div>
+              <div className="font-semibold text-cyan-300">
+                Broker Tick / Spread Variance (Rule-Compliant)
+              </div>
+              <div className="mt-0.5 text-[11px] text-slate-400">
+                {lang === 'en'
+                  ? 'Included in real P&L & R · excluded from human error penalties'
+                  : 'Inclusi in P&L e R reali · esclusi da errori umani (TP o SL)'}
+              </div>
+            </div>
+            <div className="text-right font-mono tabular-nums whitespace-nowrap">
+              <div className="font-bold text-cyan-300">
+                {metrics.brokerVarianceCount} trade ·{' '}
+                <span
+                  className={
+                    metrics.brokerVarianceNetR > 0
+                      ? 'text-emerald-400'
+                      : metrics.brokerVarianceNetR < 0
+                        ? 'text-rose-400'
+                        : 'text-slate-200'
+                  }
+                >
+                  {formatR(metrics.brokerVarianceNetR)}
+                </span>
+              </div>
+              <div className="text-[11px] text-slate-400">
+                {metrics.brokerVarianceWins} TP · {metrics.brokerVarianceLosses} SL
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
       {metrics.detectedTags.length > 0 ? (
-        <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-[#1E2634] pt-3.5 text-[11px]">
+        <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-[#1E2634] pt-3.5 text-[11px]">
           <span className="font-medium text-slate-400">
             Pattern NOTE / Non Presi rilevati:
           </span>

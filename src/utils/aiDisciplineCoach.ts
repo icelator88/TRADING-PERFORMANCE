@@ -21,11 +21,17 @@ export interface DisciplineMetrics {
   totalTrackedDays: number;
   mistakeProbabilityPct: number;
   unforcedErrorsCount: number;
+  explicitHumanErrorCount: number;
+  humanErrorNetR: number;
   noteDeviationsCount: number;
   behavioralMissedCount: number;
   unplannedExtraCount: number;
   discrepancyCount: number;
   consciousSkipsExcludedCount: number;
+  brokerVarianceCount: number;
+  brokerVarianceNetR: number;
+  brokerVarianceWins: number;
+  brokerVarianceLosses: number;
   detectedTags: DisciplinePatternTag[];
   lastMistake: LastMistakeInfo | null;
 }
@@ -68,12 +74,12 @@ const EXPLICIT_MISTAKE_PATTERNS: Array<{ label: string; regex: RegExp }> = [
   },
   {
     label: 'Distrazione / Ritardo',
-    regex: /\bdistraz\w*|\britard\w*|\btardi\b|\bperso\b|\blate\b/i,
+    regex: /\bdistraz\w*|\britard\w*|\btardi\b|\bperso\b|\blate\b|\bpiazzat[ao]\s*tardi\b/i,
   },
   {
-    label: 'Gestione Emotiva (SL/TP)',
+    label: 'Size / Gestione Emotiva (SL/TP)',
     regex:
-      /\bchius[ao]\s*prima\b|\bspostat[ao]\s*sl\b|\bemotiv\w*|\bnoia\b|\bstanch\w*/i,
+      /\bchius[ao]\s*prima\b|\buscit[ao]\s*prima\b|\bearly\s*exit\b|\bchiusura\s*anticipat\w*|\bspostat[ao]\s*sl\b|\bsize\s*(?:sbagliat\w*|errat\w*)|\bwrong\s*(?:position\s*)?size\b|\bposition\s*size\b|\blotto\s*sbagliat\w*|\bemotiv\w*|\bnoia\b|\bstanch\w*/i,
   },
 ];
 
@@ -90,6 +96,12 @@ function getCombinedTradeText(trade: TradeRecord): string {
 }
 
 export function isPausaLavoroTrade(trade: TradeRecord): boolean {
+  if (
+    trade.executionClassification === 'feed_variance' ||
+    trade.executionClassification === 'error'
+  ) {
+    return false;
+  }
   const text = getCombinedTradeText(trade);
   if (!text) return false;
   return PAUSA_LAVORO_REGEX.test(text);
@@ -304,11 +316,17 @@ export function computeDisciplineMetrics(params: {
       totalTrackedDays: 0,
       mistakeProbabilityPct: 0,
       unforcedErrorsCount: 0,
+      explicitHumanErrorCount: 0,
+      humanErrorNetR: 0,
       noteDeviationsCount: 0,
       behavioralMissedCount: 0,
       unplannedExtraCount: 0,
       discrepancyCount: 0,
       consciousSkipsExcludedCount: 0,
+      brokerVarianceCount: 0,
+      brokerVarianceNetR: 0,
+      brokerVarianceWins: 0,
+      brokerVarianceLosses: 0,
       detectedTags: [],
       lastMistake: null,
     };
@@ -433,7 +451,23 @@ export function computeDisciplineMetrics(params: {
   let unplannedExtraCount = 0;
   let discrepancyCount = 0;
   let consciousSkipsExcludedCount = 0;
+  let explicitHumanErrorCount = 0;
+  let humanErrorNetR = 0;
+  let brokerVarianceCount = 0;
+  let brokerVarianceNetR = 0;
+  let brokerVarianceWins = 0;
+  let brokerVarianceLosses = 0;
   const countedSkippedIds = new Set<string>();
+
+  const recordBrokerVariance = (trade: TradeRecord, includeRealizedR: boolean) => {
+    brokerVarianceCount += 1;
+    if (includeRealizedR) {
+      const rVal = Number.isFinite(trade.netR) ? trade.netR : 0;
+      brokerVarianceNetR = roundTo(brokerVarianceNetR + rVal, 2);
+      if (rVal > 0) brokerVarianceWins += 1;
+      else if (rVal < 0) brokerVarianceLosses += 1;
+    }
+  };
 
   const registerConsciousSkip = (trade: TradeRecord) => {
     if (!countedSkippedIds.has(trade.id)) {
@@ -444,6 +478,51 @@ export function computeDisciplineMetrics(params: {
 
   // 1) Evaluate matched Backtest <-> Journal Reale pairs
   matchedPairs.forEach(({ bt, live }) => {
+    if (live.executionClassification === 'feed_variance') {
+      recordBrokerVariance(live, true);
+      events.push({
+        id: live.id,
+        date: live.date,
+        entryTime: live.entryTime ?? '',
+        category: 'live',
+        isError: false,
+        isConsciousSkip: false,
+        createdAt: live.createdAt,
+      });
+      return;
+    }
+
+    if (live.executionClassification === 'error') {
+      explicitHumanErrorCount += 1;
+      const pairTags = new Set<string>(['Human Error']);
+      const mistakeFlags = detectExplicitMistakeFlags(live);
+      mistakeFlags.forEach((f) => pairTags.add(f));
+      if (mistakeFlags.length > 0) noteDeviationsCount += 1;
+      else discrepancyCount += 1;
+
+      if (normBias(bt.bias) !== normBias(live.bias)) {
+        pairTags.add('Direzione Errata');
+      } else if (bt.outcome !== live.outcome) {
+        pairTags.add(`Esito Diverso (${bt.outcome}→${live.outcome})`);
+      }
+
+      pairTags.forEach(bumpTag);
+      humanErrorNetR = roundTo(
+        humanErrorNetR + (Number.isFinite(live.netR) ? live.netR : 0),
+        2,
+      );
+      events.push({
+        id: live.id,
+        date: live.date,
+        entryTime: live.entryTime ?? '',
+        category: 'live',
+        isError: true,
+        isConsciousSkip: false,
+        createdAt: live.createdAt,
+      });
+      return;
+    }
+
     if (isConsciousSkipTrade(bt) || isConsciousSkipTrade(live)) {
       registerConsciousSkip(isConsciousSkipTrade(live) ? live : bt);
       events.push({
@@ -453,19 +532,6 @@ export function computeDisciplineMetrics(params: {
         category: 'live',
         isError: false,
         isConsciousSkip: true,
-        createdAt: live.createdAt,
-      });
-      return;
-    }
-
-    if (live.executionClassification === 'feed_variance') {
-      events.push({
-        id: live.id,
-        date: live.date,
-        entryTime: live.entryTime ?? '',
-        category: 'live',
-        isError: false,
-        isConsciousSkip: false,
         createdAt: live.createdAt,
       });
       return;
@@ -505,6 +571,12 @@ export function computeDisciplineMetrics(params: {
     pairTags.forEach(bumpTag);
 
     const isError = mistakeFlags.length > 0 || hasDiscrepancy;
+    if (isError) {
+      humanErrorNetR = roundTo(
+        humanErrorNetR + (Number.isFinite(live.netR) ? live.netR : 0),
+        2,
+      );
+    }
     events.push({
       id: live.id,
       date: live.date,
@@ -520,6 +592,49 @@ export function computeDisciplineMetrics(params: {
   sortedLive.forEach((live) => {
     if (matchedLiveIds.has(live.id)) return;
 
+    if (live.executionClassification === 'feed_variance') {
+      recordBrokerVariance(live, true);
+      events.push({
+        id: live.id,
+        date: live.date,
+        entryTime: live.entryTime ?? '',
+        category: 'live',
+        isError: false,
+        isConsciousSkip: false,
+        createdAt: live.createdAt,
+      });
+      return;
+    }
+
+    if (live.executionClassification === 'error') {
+      explicitHumanErrorCount += 1;
+      const tradeTags = new Set<string>(['Human Error']);
+      const mistakeFlags = detectExplicitMistakeFlags(live);
+      mistakeFlags.forEach((f) => tradeTags.add(f));
+      const isExtraTrade = hasBacktestBaseline && live.outcome !== 'UNFILLED';
+      if (isExtraTrade) {
+        unplannedExtraCount += 1;
+        tradeTags.add('Trade Extra (Fuori Backtest)');
+      } else {
+        noteDeviationsCount += 1;
+      }
+      tradeTags.forEach(bumpTag);
+      humanErrorNetR = roundTo(
+        humanErrorNetR + (Number.isFinite(live.netR) ? live.netR : 0),
+        2,
+      );
+      events.push({
+        id: live.id,
+        date: live.date,
+        entryTime: live.entryTime ?? '',
+        category: 'live',
+        isError: true,
+        isConsciousSkip: false,
+        createdAt: live.createdAt,
+      });
+      return;
+    }
+
     if (isConsciousSkipTrade(live)) {
       registerConsciousSkip(live);
       events.push({
@@ -529,19 +644,6 @@ export function computeDisciplineMetrics(params: {
         category: 'live',
         isError: false,
         isConsciousSkip: true,
-        createdAt: live.createdAt,
-      });
-      return;
-    }
-
-    if (live.executionClassification === 'feed_variance') {
-      events.push({
-        id: live.id,
-        date: live.date,
-        entryTime: live.entryTime ?? '',
-        category: 'live',
-        isError: false,
-        isConsciousSkip: false,
         createdAt: live.createdAt,
       });
       return;
@@ -562,6 +664,12 @@ export function computeDisciplineMetrics(params: {
 
     tradeTags.forEach(bumpTag);
     const isError = isExtraTrade || mistakeFlags.length > 0;
+    if (isError) {
+      humanErrorNetR = roundTo(
+        humanErrorNetR + (Number.isFinite(live.netR) ? live.netR : 0),
+        2,
+      );
+    }
     events.push({
       id: live.id,
       date: live.date,
@@ -607,6 +715,39 @@ export function computeDisciplineMetrics(params: {
 
     if (matchingMissed) {
       linkedMissedIds.add(matchingMissed.id);
+
+      if (matchingMissed.executionClassification === 'feed_variance') {
+        recordBrokerVariance(matchingMissed, false);
+        events.push({
+          id: matchingMissed.id,
+          date: matchingMissed.date,
+          entryTime: matchingMissed.entryTime ?? '',
+          category: 'missed',
+          isError: false,
+          isConsciousSkip: false,
+          createdAt: matchingMissed.createdAt,
+        });
+        return;
+      }
+
+      if (matchingMissed.executionClassification === 'error') {
+        explicitHumanErrorCount += 1;
+        behavioralMissedCount += 1;
+        bumpTag('Human Error');
+        const noteFlags = detectExplicitMistakeFlags(matchingMissed);
+        noteFlags.forEach(bumpTag);
+        if (noteFlags.length > 0) noteDeviationsCount += 1;
+        events.push({
+          id: matchingMissed.id,
+          date: matchingMissed.date,
+          entryTime: matchingMissed.entryTime ?? '',
+          category: 'missed',
+          isError: true,
+          isConsciousSkip: false,
+          createdAt: matchingMissed.createdAt,
+        });
+        return;
+      }
 
       if (isConsciousSkipTrade(matchingMissed)) {
         registerConsciousSkip(matchingMissed);
@@ -681,6 +822,39 @@ export function computeDisciplineMetrics(params: {
   // 4) Evaluate remaining standalone Trade Non Presi entries not linked to a Backtest row
   sortedMissed.forEach((m) => {
     if (linkedMissedIds.has(m.id)) return;
+
+    if (m.executionClassification === 'feed_variance') {
+      recordBrokerVariance(m, false);
+      events.push({
+        id: m.id,
+        date: m.date,
+        entryTime: m.entryTime ?? '',
+        category: 'missed',
+        isError: false,
+        isConsciousSkip: false,
+        createdAt: m.createdAt,
+      });
+      return;
+    }
+
+    if (m.executionClassification === 'error') {
+      explicitHumanErrorCount += 1;
+      behavioralMissedCount += 1;
+      bumpTag('Human Error');
+      const noteFlags = detectExplicitMistakeFlags(m);
+      noteFlags.forEach(bumpTag);
+      if (noteFlags.length > 0) noteDeviationsCount += 1;
+      events.push({
+        id: m.id,
+        date: m.date,
+        entryTime: m.entryTime ?? '',
+        category: 'missed',
+        isError: true,
+        isConsciousSkip: false,
+        createdAt: m.createdAt,
+      });
+      return;
+    }
 
     if (isConsciousSkipTrade(m)) {
       registerConsciousSkip(m);
@@ -832,11 +1006,17 @@ export function computeDisciplineMetrics(params: {
     totalTrackedDays: sortedActiveDays.length,
     mistakeProbabilityPct,
     unforcedErrorsCount,
+    explicitHumanErrorCount,
+    humanErrorNetR,
     noteDeviationsCount,
     behavioralMissedCount,
     unplannedExtraCount,
     discrepancyCount,
     consciousSkipsExcludedCount,
+    brokerVarianceCount,
+    brokerVarianceNetR,
+    brokerVarianceWins,
+    brokerVarianceLosses,
     detectedTags,
     lastMistake,
   };
@@ -871,14 +1051,26 @@ export function buildDisciplineCoachPrompt(input: AiCoachAnalysisInput): string 
     .slice(-12)
     .map(
       (tr) =>
-        `- [LIVE]${tr.executionClassification === 'feed_variance' ? ' [FEED VARIANCE (PROP FILL)]' : ''} ${tr.date} | ${tr.asset} | ${tr.setup} (${tr.bias}) | ${tr.outcome} (${formatR(
+        `- [LIVE]${
+          tr.executionClassification === 'feed_variance'
+            ? ' [BROKER TICK / SPREAD VARIANCE]'
+            : tr.executionClassification === 'error'
+              ? ' [HUMAN ERROR]'
+              : ''
+        } ${tr.date} | ${tr.asset} | ${tr.setup} (${tr.bias}) | ${tr.outcome} (${formatR(
           tr.netR,
         )})${tr.notes?.trim() ? ` | NOTE: "${tr.notes.trim()}"` : ''}`,
     );
 
   const missedNoteRows = recentMissed.map(
     (tr) =>
-      `- [NON PRESO] ${tr.date} | ${tr.asset} | ${tr.setup} (${tr.bias}) | Esito teorico: ${
+      `- [NON PRESO]${
+        tr.executionClassification === 'feed_variance'
+          ? ' [BROKER TICK / SPREAD VARIANCE]'
+          : tr.executionClassification === 'error'
+            ? ' [HUMAN ERROR]'
+            : ''
+      } ${tr.date} | ${tr.asset} | ${tr.setup} (${tr.bias}) | Esito teorico: ${
         tr.outcome
       } (${formatR(tr.netR)}) | Motivo: ${tr.missedReason || 'N/D'}${
         tr.notes?.trim() ? ` | NOTE: "${tr.notes.trim()}"` : ''
@@ -895,13 +1087,14 @@ export function buildDisciplineCoachPrompt(input: AiCoachAnalysisInput): string 
         : 'Tutto lo Storico Backtest'
     }`,
     '',
-    'REGOLA DI ESCLUSIONE RIGIDA: Gli skip consapevoli (CONSAPEVOLE, NON PRESO CONSAPEVOLE, PAUSA LAVORO, FESTIVO) e i trade classificati come Feed Variance (Prop Fill) NON vanno mai trattati come errori umani di esecuzione.',
+    'REGOLA DI ESCLUSIONE RIGIDA: Gli skip consapevoli (CONSAPEVOLE, NON PRESO CONSAPEVOLE, PAUSA LAVORO, FESTIVO) e i trade classificati come Broker Tick / Spread Variance NON vanno mai trattati come errori umani di esecuzione (sia che chiudano in TP o in SL).',
     '',
-    'METRICHE DISCIPLINA CALCOLATE (SOLO ERRORI REALI NON FORZATI):',
+    'METRICHE DISCIPLINA CALCOLATE (SOLO HUMAN ERROR):',
     `- Mechanical Adherence Score: ${metrics.adherenceScore}/100 (${metrics.emoji})`,
-    `- Streak Giorni Senza Errori Non Forzati: ${metrics.consecutiveCleanDays} giorni su ${metrics.totalTrackedDays} attivi`,
+    `- Streak Giorni Senza Human Error: ${metrics.consecutiveCleanDays} giorni su ${metrics.totalTrackedDays} attivi`,
     `- Probabilità Stimata Errore Esecutivo: ${metrics.mistakeProbabilityPct}%`,
-    `- Errori Reali Totali: ${metrics.unforcedErrorsCount} (Non presi non giustificati: ${metrics.behavioralMissedCount} | Trade extra fuori backtest: ${metrics.unplannedExtraCount} | Discrepanze esito/direzione: ${metrics.discrepancyCount} | Note errore esplicito: ${metrics.noteDeviationsCount})`,
+    `- Human Error Totali: ${metrics.unforcedErrorsCount} (Non presi non giustificati: ${metrics.behavioralMissedCount} | Trade extra fuori backtest: ${metrics.unplannedExtraCount} | Discrepanze esito/direzione: ${metrics.discrepancyCount} | Note errore esplicito: ${metrics.noteDeviationsCount} | Tag Human Error: ${metrics.explicitHumanErrorCount})`,
+    `- Broker Tick / Spread Variance (bucket separato, conformi al piano): ${metrics.brokerVarianceCount} trade | R realizzato: ${formatR(metrics.brokerVarianceNetR)} (${metrics.brokerVarianceWins} TP, ${metrics.brokerVarianceLosses} SL)`,
     `- Skip consapevoli esclusi dal calcolo: ${metrics.consciousSkipsExcludedCount}`,
     '',
     'CONFRONTO BACKTEST vs JOURNAL REALE:',

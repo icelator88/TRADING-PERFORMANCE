@@ -18,16 +18,39 @@ export function normalizeExecutionClassification(
   raw: unknown,
 ): ExecutionClassification | undefined {
   const val = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
-  if (val === 'aligned') return 'aligned';
+  if (!val) return undefined;
+  if (
+    val === 'aligned' ||
+    val === 'none' ||
+    val === 'exact match' ||
+    val === 'none / exact match' ||
+    val === 'normale' ||
+    val === 'normale (esecuzione standard)'
+  ) {
+    return 'aligned';
+  }
   if (val === 'outperformance') return 'outperformance';
   if (
     val === 'feed_variance' ||
     val === 'feed variance' ||
-    val === 'feed variance (prop fill)'
+    val === 'feed variance (prop fill)' ||
+    val === 'broker tick / spread variance' ||
+    val === 'broker tick/spread variance' ||
+    val === 'broker_tick_variance' ||
+    val === 'tick variance' ||
+    val === 'spread variance'
   ) {
     return 'feed_variance';
   }
-  if (val === 'error') return 'error';
+  if (
+    val === 'error' ||
+    val === 'human error' ||
+    val === 'human_error' ||
+    val === 'errore umano' ||
+    val === 'operational error'
+  ) {
+    return 'error';
+  }
   return undefined;
 }
 

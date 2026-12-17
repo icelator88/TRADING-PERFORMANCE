@@ -1,7 +1,12 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, ExternalLink } from 'lucide-react';
 import type { TranslationSet } from '../i18n/translations';
-import type { AccountId, TradeCategory, TradeRecord } from '../types/trading';
+import type {
+  AccountId,
+  ExecutionClassification,
+  TradeCategory,
+  TradeRecord,
+} from '../types/trading';
 import { normalizeExistingAccountId, TRADING_ACCOUNTS } from '../types/trading';
 import {
   formatDisplayDate,
@@ -25,11 +30,16 @@ interface TradeTableProps {
   highlightedTradeIds?: string[];
   highlightDate?: string | null;
   accountUpdatingId?: string | null;
+  executionClassificationUpdatingId?: string | null;
   onAddFirst: () => void;
   onLoadDemo?: () => void;
   onEdit: (trade: TradeRecord) => void;
   onDelete: (trade: TradeRecord) => void;
   onAccountChange?: (trade: TradeRecord, nextAccountId: AccountId) => void | Promise<void>;
+  onExecutionClassificationChange?: (
+    trade: TradeRecord,
+    nextClassification: ExecutionClassification,
+  ) => void | Promise<void>;
 }
 
 function getSafeTradeLinkHref(raw?: string): string | null {
@@ -61,11 +71,13 @@ export const TradeTable = memo(function TradeTable({
   highlightedTradeIds,
   highlightDate,
   accountUpdatingId = null,
+  executionClassificationUpdatingId = null,
   onAddFirst,
   onLoadDemo,
   onEdit,
   onDelete,
   onAccountChange,
+  onExecutionClassificationChange,
 }: TradeTableProps) {
   const ordered = useMemo(
     () => sortTradesChronologically(trades).reverse(),
@@ -311,7 +323,20 @@ export const TradeTable = memo(function TradeTable({
             <tr className="border-b border-[#1E2634] bg-[#0B0E14] text-xs font-semibold text-slate-400">
               <th className="px-3.5 py-3 whitespace-nowrap">{t.table.date}</th>
               {category === 'live' || category === 'missed' ? (
-                <th className="px-3.5 py-3 whitespace-nowrap">Conto</th>
+                <>
+                  <th className="px-3.5 py-3 whitespace-nowrap">Conto</th>
+                  {onExecutionClassificationChange ? (
+                    <th className="px-3.5 py-3 whitespace-nowrap">
+                      <span className="inline-flex items-center gap-1">
+                        <span>Deviazione</span>
+                        <InfoTooltip
+                          align="left"
+                          text="Classificazione Backtest vs Live: None / Exact Match, Broker Tick / Spread Variance (conforme alle regole, escluso da errori umani) o Human Error (penalizza disciplina)."
+                        />
+                      </span>
+                    </th>
+                  ) : null}
+                </>
               ) : null}
               <th className="px-3.5 py-3 whitespace-nowrap">{t.table.asset}</th>
               <th className="px-3.5 py-3 whitespace-nowrap">{t.table.setup}</th>
@@ -432,48 +457,95 @@ export const TradeTable = memo(function TradeTable({
                     </span>
                   </td>
                   {category === 'live' || category === 'missed' ? (
-                    <td className="px-3.5 py-2 whitespace-nowrap">
-                      {onAccountChange ? (
-                        <select
-                          aria-label={`Conto per ${trade.asset} ${formatDisplayDate(trade.date)}`}
-                          value={resolvedAccountId}
-                          disabled={accountUpdatingId === trade.id}
-                          onChange={(e) => {
-                            const nextAccount = normalizeExistingAccountId(e.target.value);
-                            if (nextAccount !== resolvedAccountId) {
-                              void onAccountChange(trade, nextAccount);
-                            }
-                          }}
-                          className={`cursor-pointer rounded border px-2 py-1 font-mono text-[11px] font-semibold transition-colors focus:outline-none disabled:cursor-not-allowed disabled:opacity-50 ${
-                            resolvedAccountId === 'prop-100k-phase1'
-                              ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300 hover:border-emerald-400'
-                              : 'border-amber-500/35 bg-amber-500/10 text-amber-300 hover:border-amber-400'
-                          }`}
-                        >
-                          {TRADING_ACCOUNTS.map((acc) => (
-                            <option
-                              key={acc.id}
-                              value={acc.id}
-                              className="bg-[#0B0E14] text-slate-100"
-                            >
-                              {acc.label}
-                            </option>
-                          ))}
-                        </select>
-                      ) : (
-                        <span
-                          className={`rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
-                            resolvedAccountId === 'prop-100k-phase1'
-                              ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-300'
-                              : 'border-amber-500/30 bg-amber-500/10 text-amber-300'
-                          }`}
-                        >
-                          {resolvedAccountId === 'prop-100k-phase1'
-                            ? '100k - Phase 1'
-                            : 'Prop 25k FundedNext (Archived)'}
-                        </span>
-                      )}
-                    </td>
+                    <>
+                      <td className="px-3.5 py-2 whitespace-nowrap">
+                        {onAccountChange ? (
+                          <select
+                            aria-label={`Conto per ${trade.asset} ${formatDisplayDate(trade.date)}`}
+                            value={resolvedAccountId}
+                            disabled={accountUpdatingId === trade.id}
+                            onChange={(e) => {
+                              const nextAccount = normalizeExistingAccountId(e.target.value);
+                              if (nextAccount !== resolvedAccountId) {
+                                void onAccountChange(trade, nextAccount);
+                              }
+                            }}
+                            className={`cursor-pointer rounded border px-2 py-1 font-mono text-[11px] font-semibold transition-colors focus:outline-none disabled:cursor-not-allowed disabled:opacity-50 ${
+                              resolvedAccountId === 'prop-100k-phase1'
+                                ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300 hover:border-emerald-400'
+                                : 'border-amber-500/35 bg-amber-500/10 text-amber-300 hover:border-amber-400'
+                            }`}
+                          >
+                            {TRADING_ACCOUNTS.map((acc) => (
+                              <option
+                                key={acc.id}
+                                value={acc.id}
+                                className="bg-[#0B0E14] text-slate-100"
+                              >
+                                {acc.label}
+                              </option>
+                            ))}
+                          </select>
+                        ) : (
+                          <span
+                            className={`rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
+                              resolvedAccountId === 'prop-100k-phase1'
+                                ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-300'
+                                : 'border-amber-500/30 bg-amber-500/10 text-amber-300'
+                            }`}
+                          >
+                            {resolvedAccountId === 'prop-100k-phase1'
+                              ? '100k - Phase 1'
+                              : 'Prop 25k FundedNext (Archived)'}
+                          </span>
+                        )}
+                      </td>
+                      {onExecutionClassificationChange ? (
+                        <td className="px-3.5 py-2 whitespace-nowrap">
+                          {(() => {
+                            const currentClassification: ExecutionClassification =
+                              trade.executionClassification ?? 'aligned';
+                            const selectStyle =
+                              currentClassification === 'feed_variance'
+                                ? 'border-cyan-500/40 bg-cyan-500/10 text-cyan-300 hover:border-cyan-400'
+                                : currentClassification === 'error'
+                                  ? 'border-rose-500/40 bg-rose-500/10 text-rose-300 hover:border-rose-400'
+                                  : currentClassification === 'outperformance'
+                                    ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300 hover:border-emerald-400'
+                                    : 'border-[#263042] bg-[#0B0E14] text-slate-300 hover:border-slate-500';
+                            return (
+                              <select
+                                aria-label={`Deviazione per ${trade.asset} ${formatDisplayDate(trade.date)}`}
+                                value={currentClassification}
+                                disabled={executionClassificationUpdatingId === trade.id}
+                                onChange={(e) => {
+                                  const nextClass = e.target.value as ExecutionClassification;
+                                  if (nextClass !== currentClassification) {
+                                    void onExecutionClassificationChange(trade, nextClass);
+                                  }
+                                }}
+                                className={`cursor-pointer rounded border px-2 py-1 text-[11px] font-medium transition-colors focus:outline-none disabled:cursor-not-allowed disabled:opacity-50 ${selectStyle}`}
+                              >
+                                <option value="aligned" className="bg-[#0B0E14] text-slate-100">
+                                  None / Exact Match
+                                </option>
+                                <option value="feed_variance" className="bg-[#0B0E14] text-slate-100">
+                                  Broker Tick / Spread Variance
+                                </option>
+                                <option value="error" className="bg-[#0B0E14] text-slate-100">
+                                  Human Error
+                                </option>
+                                {currentClassification === 'outperformance' ? (
+                                  <option value="outperformance" className="bg-[#0B0E14] text-slate-100">
+                                    Outperformance (+R)
+                                  </option>
+                                ) : null}
+                              </select>
+                            );
+                          })()}
+                        </td>
+                      ) : null}
+                    </>
                   ) : null}
                   <td className="px-3.5 py-2 font-mono font-semibold text-slate-100 whitespace-nowrap">
                     {trade.asset}
@@ -501,12 +573,20 @@ export const TradeTable = memo(function TradeTable({
                   >
                     <span className="inline-flex items-center justify-end gap-1.5">
                       <span>{formatR(trade.netR)}</span>
-                      {category === 'live' && trade.executionClassification === 'feed_variance' ? (
+                      {category !== 'backtest' && trade.executionClassification === 'feed_variance' ? (
                         <span
-                          title="Feed Variance (Prop Fill)"
-                          className="rounded border border-slate-500/40 bg-slate-500/15 px-1.5 py-0.5 text-[10px] font-medium text-slate-300"
+                          title="Broker Tick / Spread Variance"
+                          className="rounded border border-cyan-500/40 bg-cyan-500/10 px-1.5 py-0.5 text-[10px] font-medium text-cyan-300"
                         >
-                          Feed Variance
+                          Tick/Spread Var.
+                        </span>
+                      ) : null}
+                      {category !== 'backtest' && trade.executionClassification === 'error' ? (
+                        <span
+                          title="Human Error"
+                          className="rounded border border-rose-500/40 bg-rose-500/15 px-1.5 py-0.5 text-[10px] font-medium text-rose-300"
+                        >
+                          Human Error
                         </span>
                       ) : null}
                       {positiveDeltaR !== null && positiveDeltaR > 0 ? (

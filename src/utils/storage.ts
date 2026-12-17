@@ -1,5 +1,8 @@
 import {
+  type AccountId,
+  ARCHIVED_ACCOUNT_ID,
   DEFAULT_ACCOUNT_CUTOFF_TIMESTAMP,
+  DEFAULT_ACTIVE_ACCOUNT_ID,
   type ExecutionClassification,
   type Language,
   MISSED_REASONS,
@@ -32,6 +35,7 @@ export const KEYS = {
   SELECTED_ACCOUNT_ID: 'diariotrade_selected_account_v1',
   ACCOUNT_CUTOFF_TIMESTAMP: 'diariotrade_account_cutoff_v1',
   PROJECTION_SETTINGS: 'diariotrade_projection_settings_v1',
+  GOOGLE_SHEET_ACCOUNT_PAIRINGS: 'diariotrade_gsheets_accounts_v1',
 } as const;
 
 interface DiscoveredStorage {
@@ -490,6 +494,53 @@ export function saveAccountCutoffTimestampPreference(timestamp: string): void {
   } catch {
     // ignore
   }
+}
+
+export function loadGoogleSheetAccountPairings(): Record<string, AccountId> {
+  try {
+    const raw = localStorage.getItem(KEYS.GOOGLE_SHEET_ACCOUNT_PAIRINGS);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const result: Record<string, AccountId> = {};
+    Object.entries(parsed as Record<string, unknown>).forEach(([sourceId, acc]) => {
+      if (!sourceId) return;
+      if (acc === DEFAULT_ACTIVE_ACCOUNT_ID) {
+        result[sourceId] = DEFAULT_ACTIVE_ACCOUNT_ID;
+      } else if (acc === ARCHIVED_ACCOUNT_ID) {
+        result[sourceId] = ARCHIVED_ACCOUNT_ID;
+      }
+    });
+    return result;
+  } catch {
+    return {};
+  }
+}
+
+export function saveGoogleSheetAccountPairing(
+  sourceId: string,
+  accountId: AccountId,
+): Record<string, AccountId> {
+  const next = { ...loadGoogleSheetAccountPairings(), [sourceId]: accountId };
+  try {
+    localStorage.setItem(KEYS.GOOGLE_SHEET_ACCOUNT_PAIRINGS, JSON.stringify(next));
+  } catch {
+    // ignore
+  }
+  return next;
+}
+
+export function deleteGoogleSheetAccountPairing(
+  sourceId: string,
+): Record<string, AccountId> {
+  const next = { ...loadGoogleSheetAccountPairings() };
+  delete next[sourceId];
+  try {
+    localStorage.setItem(KEYS.GOOGLE_SHEET_ACCOUNT_PAIRINGS, JSON.stringify(next));
+  } catch {
+    // ignore
+  }
+  return next;
 }
 
 export function getDefaultProjectionSettings(): ProjectionSettings {

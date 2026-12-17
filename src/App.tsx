@@ -49,8 +49,10 @@ import { TRANSLATIONS } from './i18n/translations';
 import {
   type AccountId,
   type ActiveTab,
+  ARCHIVED_ACCOUNT_ID,
   DEFAULT_ACCOUNT_CUTOFF_TIMESTAMP,
   DEFAULT_ACTIVE_ACCOUNT_ID,
+  type ExecutionClassification,
   type GoogleSheetSource,
   type Language,
   MISSED_REASONS,
@@ -122,12 +124,15 @@ import {
   upsertImportedTrades,
 } from './utils/importer';
 import {
+  deleteGoogleSheetAccountPairing,
   loadAccountCutoffTimestampPreference,
   loadActivePortfolioAssetsPreference,
+  loadGoogleSheetAccountPairings,
   loadLanguagePreference,
   loadSelectedAccountIdPreference,
   saveAccountCutoffTimestampPreference,
   saveActivePortfolioAssetsPreference,
+  saveGoogleSheetAccountPairing,
   saveLanguagePreference,
   saveSelectedAccountIdPreference,
 } from './utils/storage';
@@ -140,6 +145,9 @@ export function App() {
   const [accountCutoffTimestamp, setAccountCutoffTimestamp] = useState<string>(
     () => loadAccountCutoffTimestampPreference(),
   );
+  const [googleSheetAccountPairings, setGoogleSheetAccountPairings] = useState<
+    Record<string, AccountId>
+  >(() => loadGoogleSheetAccountPairings());
   const [activeTab, setActiveTab] = useState<ActiveTab>('dashboard');
   const [selectedSetup, setSelectedSetup] = useState<string>('ALL');
   const [assetFilter, setAssetFilter] = useState<string>('ALL');
@@ -195,6 +203,8 @@ export function App() {
   const [deleteTarget, setDeleteTarget] = useState<TradeRecord | null>(null);
   const [deletingSingle, setDeletingSingle] = useState(false);
   const [accountUpdatingId, setAccountUpdatingId] = useState<string | null>(null);
+  const [executionClassificationUpdatingId, setExecutionClassificationUpdatingId] =
+    useState<string | null>(null);
   const [move100kTargetCategory, setMove100kTargetCategory] = useState<'live' | 'missed' | null>(null);
   const [moving100kBusy, setMoving100kBusy] = useState(false);
   const [resetSectionTarget, setResetSectionTarget] = useState<TradeCategory | null>(null);
@@ -1175,20 +1185,33 @@ export function App() {
     liveStartDateByAsset,
   ]);
 
+  const dashboardDisciplineMetrics = useMemo(
+    () =>
+      computeDisciplineMetrics({
+        liveTrades: visibleDashboardLiveTrades,
+        backtestTrades: liveAlignedBacktestTrades,
+        missedTrades: liveAlignedMissedTrades,
+        liveStats: dashboardLiveStats,
+        backtestStats:
+          liveStartDateByAsset.size > 0
+            ? liveAlignedBacktestStats
+            : dashboardBacktestStats,
+        liveStartDateByAsset,
+      }),
+    [
+      visibleDashboardLiveTrades,
+      liveAlignedBacktestTrades,
+      liveAlignedMissedTrades,
+      dashboardLiveStats,
+      liveStartDateByAsset,
+      liveAlignedBacktestStats,
+      dashboardBacktestStats,
+    ],
+  );
+
   useEffect(() => {
     if (!focusedMistakeFilter) return;
-    const recomputed = computeDisciplineMetrics({
-      liveTrades: visibleDashboardLiveTrades,
-      backtestTrades: liveAlignedBacktestTrades,
-      missedTrades: liveAlignedMissedTrades,
-      liveStats: dashboardLiveStats,
-      backtestStats:
-        liveStartDateByAsset.size > 0
-          ? liveAlignedBacktestStats
-          : dashboardBacktestStats,
-      liveStartDateByAsset,
-    });
-    const nextMistake = recomputed.lastMistake;
+    const nextMistake = dashboardDisciplineMetrics.lastMistake;
     if (
       !nextMistake ||
       nextMistake.date !== focusedMistakeFilter.date ||
@@ -1208,16 +1231,7 @@ export function App() {
     ) {
       setFocusedMistakeFilter(nextMistake);
     }
-  }, [
-    focusedMistakeFilter,
-    visibleDashboardLiveTrades,
-    liveAlignedBacktestTrades,
-    liveAlignedMissedTrades,
-    dashboardLiveStats,
-    liveAlignedBacktestStats,
-    dashboardBacktestStats,
-    liveStartDateByAsset,
-  ]);
+  }, [focusedMistakeFilter, dashboardDisciplineMetrics]);
 
   const dashboardWorkPauseComparison = useMemo(() => {
     const missedScope = isLiveAligned
@@ -1504,6 +1518,56 @@ export function App() {
     }
   };
 
+  const handleQuickChangeExecutionClassification = async (
+    trade: TradeRecord,
+    nextClassification: ExecutionClassification,
+  ) => {
+    if (trade.category === 'backtest') return;
+    if (!firebaseUser) {
+      showToast(
+        lang === 'en'
+          ? 'You must be signed in to update Firebase.'
+          : 'Devi essere autenticato per aggiornare Firebase.',
+      );
+      return;
+    }
+    const updatedTrade: TradeRecord = {
+      ...trade,
+      executionClassification: nextClassification,
+    };
+    setExecutionClassificationUpdatingId(trade.id);
+    try {
+      if (trade.category === 'missed') {
+        const isExisting = missedCloudIdsRef.current.has(trade.id);
+        await upsertMissedTradeInFirestore(firebaseUser.uid, updatedTrade, isExisting);
+        missedCloudIdsRef.current.add(trade.id);
+        setMissedTrades((prev) =>
+          prev.map((x) => (x.id === trade.id ? updatedTrade : x)),
+        );
+      } else {
+        const isExisting = cloudIdsRef.current.has(trade.id);
+        await upsertTradeInFirestore(firebaseUser.uid, updatedTrade, isExisting);
+        cloudIdsRef.current.add(trade.id);
+        setLiveTrades((prev) =>
+          prev.map((x) => (x.id === trade.id ? updatedTrade : x)),
+        );
+      }
+      const classLabel =
+        nextClassification === 'feed_variance'
+          ? 'Broker Tick / Spread Variance'
+          : nextClassification === 'error'
+            ? 'Human Error'
+            : nextClassification === 'outperformance'
+              ? 'Outperformance (+R)'
+              : 'None / Exact Match';
+      showToast(`${trade.asset} (${formatDisplayDate(trade.date)}) → ${classLabel}`);
+    } catch (err) {
+      setFatalError(err instanceof Error ? err : new Error(String(err)));
+    } finally {
+      setExecutionClassificationUpdatingId(null);
+    }
+  };
+
   const handleConfirmMovePostCutoffTo100k = async () => {
     if (!move100kTargetCategory || moving100kBusy || !firebaseUser) return;
     const targetList =
@@ -1614,6 +1678,7 @@ export function App() {
   const normalizeImportedCategory = (
     trades: TradeRecord[],
     category: TradeCategory,
+    fallbackAccountId?: AccountId,
   ): TradeRecord[] =>
     trades.map((t) => {
       if (category === 'missed') {
@@ -1622,11 +1687,13 @@ export function App() {
           category: 'missed' as const,
           accountId: t.accountId
             ? normalizeExistingAccountId(t.accountId)
-            : resolveAccountIdByCutoffTimestamp(
-                t.date,
-                t.entryTime,
-                accountCutoffTimestamp,
-              ),
+            : fallbackAccountId === ARCHIVED_ACCOUNT_ID
+              ? ARCHIVED_ACCOUNT_ID
+              : resolveAccountIdByCutoffTimestamp(
+                  t.date,
+                  t.entryTime,
+                  accountCutoffTimestamp,
+                ),
           isMissed: true,
         };
       }
@@ -1635,6 +1702,7 @@ export function App() {
           ...t,
           category: 'backtest' as const,
           accountId: undefined,
+          executionClassification: undefined,
           isMissed: false,
           missedReason: undefined,
         };
@@ -1644,11 +1712,13 @@ export function App() {
         category: 'live' as const,
         accountId: t.accountId
           ? normalizeExistingAccountId(t.accountId)
-          : resolveAccountIdByCutoffTimestamp(
-              t.date,
-              t.entryTime,
-              accountCutoffTimestamp,
-            ),
+          : fallbackAccountId === ARCHIVED_ACCOUNT_ID
+            ? ARCHIVED_ACCOUNT_ID
+            : resolveAccountIdByCutoffTimestamp(
+                t.date,
+                t.entryTime,
+                accountCutoffTimestamp,
+              ),
         isMissed: false,
         missedReason: undefined,
       };
@@ -1793,9 +1863,17 @@ export function App() {
     showToast(`${baseSummary}${details}`, 9000);
   };
 
-  const handleAddGoogleSheetSource = async (source: GoogleSheetSource) => {
+  const handleAddGoogleSheetSource = async (
+    source: GoogleSheetSource,
+    targetAccountId: AccountId = DEFAULT_ACTIVE_ACCOUNT_ID,
+  ) => {
     if (!firebaseUser) return;
     await saveGoogleSheetSourceInFirestore(firebaseUser.uid, source);
+    if (source.category !== 'backtest') {
+      setGoogleSheetAccountPairings(
+        saveGoogleSheetAccountPairing(source.id, targetAccountId),
+      );
+    }
     registerCustomAssets([source.asset], true);
     showToast(`Collegamento ${source.asset} salvato su Firebase.`);
   };
@@ -1803,6 +1881,7 @@ export function App() {
   const handleDeleteGoogleSheetSource = async (source: GoogleSheetSource) => {
     if (!firebaseUser) return;
     await deleteGoogleSheetSourceInFirestore(firebaseUser.uid, source.id);
+    setGoogleSheetAccountPairings(deleteGoogleSheetAccountPairing(source.id));
     showToast(`Collegamento ${source.asset} rimosso.`);
   };
 
@@ -1824,6 +1903,7 @@ export function App() {
     source: GoogleSheetSource,
     existingPoolByCategory: Record<TradeCategory, TradeRecord[]>,
     skipFirestoreQuery = false,
+    targetAccountId: AccountId = DEFAULT_ACTIVE_ACCOUNT_ID,
   ): Promise<{
     outcome: AssetSyncOutcome;
     addedBt: TradeRecord[];
@@ -1835,6 +1915,7 @@ export function App() {
   }> => {
     const fetched = await fetchAndParseGoogleSheetTrades(source, {
       accountCutoffTimestamp,
+      defaultAccountId: targetAccountId,
     });
     const targetCollection =
       source.category === 'missed' ? 'missedTrades' : 'trades';
@@ -1861,6 +1942,7 @@ export function App() {
     const incomingNormalized = normalizeImportedCategory(
       fetched.trades,
       source.category,
+      targetAccountId,
     );
     const {
       addedTrades,
@@ -1871,10 +1953,15 @@ export function App() {
       incomingNormalized,
     );
 
-    const addedNormalized = normalizeImportedCategory(addedTrades, source.category);
+    const addedNormalized = normalizeImportedCategory(
+      addedTrades,
+      source.category,
+      targetAccountId,
+    );
     const updatedNormalized = normalizeImportedCategory(
       updatedTrades,
       source.category,
+      targetAccountId,
     );
 
     existingPoolByCategory[source.category] = mergeUpsertedTrades(
@@ -1953,6 +2040,7 @@ export function App() {
 
   const handleSyncSingleGoogleSheet = async (
     source: GoogleSheetSource,
+    targetAccountId: AccountId = DEFAULT_ACTIVE_ACCOUNT_ID,
   ): Promise<AssetSyncOutcome> => {
     const knownBacktestAssetsBefore = new Set(
       backtestTrades.map((tr) => tr.asset.trim().toUpperCase()).filter(Boolean),
@@ -1977,6 +2065,7 @@ export function App() {
         source,
         existingPoolByCategory,
         false,
+        targetAccountId,
       );
 
       if (source.category === 'backtest' && (addedBt.length > 0 || updatedBt.length > 0 || firebaseUser)) {
@@ -2059,6 +2148,7 @@ export function App() {
 
   const handleSyncAllGoogleSheets = async (
     onProgress?: (currentIndex: number, total: number, asset: string) => void,
+    targetAccountId: AccountId = DEFAULT_ACTIVE_ACCOUNT_ID,
   ): Promise<AssetSyncOutcome[]> => {
     const knownBacktestAssetsBefore = new Set(
       backtestTrades.map((tr) => tr.asset.trim().toUpperCase()).filter(Boolean),
@@ -2107,6 +2197,7 @@ export function App() {
           src,
           existingPoolByCategory,
           Boolean(firebaseUser),
+          targetAccountId,
         );
         outcomes.push(res.outcome);
         allAddedBt.push(...res.addedBt);
@@ -3802,6 +3893,26 @@ export function App() {
                               )}
                             </div>
                           ) : null}
+                          {dashboardDisciplineMetrics.brokerVarianceCount > 0 ||
+                          dashboardDisciplineMetrics.unforcedErrorsCount > 0 ? (
+                            <div className="text-slate-400">
+                              Tick/Spread Var:{' '}
+                              <span className="font-semibold text-cyan-300">
+                                {dashboardDisciplineMetrics.brokerVarianceCount} (
+                                {formatR(dashboardDisciplineMetrics.brokerVarianceNetR)})
+                              </span>{' '}
+                              · Human Error:{' '}
+                              <span
+                                className={`font-semibold ${
+                                  dashboardDisciplineMetrics.unforcedErrorsCount > 0
+                                    ? 'text-rose-300'
+                                    : 'text-emerald-400'
+                                }`}
+                              >
+                                {dashboardDisciplineMetrics.unforcedErrorsCount}
+                              </span>
+                            </div>
+                          ) : null}
                         </div>
                       );
                     })()
@@ -4960,6 +5071,7 @@ export function App() {
               showAccountBadge={selectedAccountId === 'all'}
               outperformanceMap={liveOutperformanceMap}
               accountUpdatingId={accountUpdatingId}
+              executionClassificationUpdatingId={executionClassificationUpdatingId}
               highlightedTradeIds={
                 focusedMistakeFilter?.category === 'live'
                   ? focusedMistakeFilter.tradeIds
@@ -4974,6 +5086,7 @@ export function App() {
               onEdit={handleEditTrade}
               onDelete={handleDeleteTrade}
               onAccountChange={handleQuickChangeTradeAccount}
+              onExecutionClassificationChange={handleQuickChangeExecutionClassification}
             />
           </div>
         ) : null}
@@ -5194,6 +5307,7 @@ export function App() {
               showProgressiveR={assetFilter !== 'ALL'}
               showAccountBadge={selectedAccountId === 'all'}
               accountUpdatingId={accountUpdatingId}
+              executionClassificationUpdatingId={executionClassificationUpdatingId}
               highlightedTradeIds={
                 focusedMistakeFilter?.category === 'missed'
                   ? focusedMistakeFilter.tradeIds
@@ -5208,6 +5322,7 @@ export function App() {
               onEdit={handleEditTrade}
               onDelete={handleDeleteTrade}
               onAccountChange={handleQuickChangeTradeAccount}
+              onExecutionClassificationChange={handleQuickChangeExecutionClassification}
             />
           </div>
         ) : null}
@@ -5271,6 +5386,8 @@ export function App() {
         sources={googleSheets}
         knownAssets={availableAssets}
         customAssets={customAssets}
+        accountCutoffTimestamp={accountCutoffTimestamp}
+        pairedAccountsBySourceId={googleSheetAccountPairings}
         onClose={() => setGoogleSheetsModalOpen(false)}
         onAddSource={handleAddGoogleSheetSource}
         onDeleteSource={handleDeleteGoogleSheetSource}
