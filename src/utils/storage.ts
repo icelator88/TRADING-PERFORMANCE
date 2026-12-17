@@ -1,7 +1,9 @@
 import {
+  DEFAULT_ACCOUNT_CUTOFF_TIMESTAMP,
   type ExecutionClassification,
   type Language,
   MISSED_REASONS,
+  normalizeAccountCutoffTimestamp,
   normalizeExecutionClassification,
   normalizeExistingAccountId,
   normalizeSelectedAccountId,
@@ -28,6 +30,7 @@ export const KEYS = {
   LANGUAGE: 'diariotrade_language_v1',
   ACTIVE_PORTFOLIO_ASSETS: 'diariotrade_active_portfolio_assets_v1',
   SELECTED_ACCOUNT_ID: 'diariotrade_selected_account_v1',
+  ACCOUNT_CUTOFF_TIMESTAMP: 'diariotrade_account_cutoff_v1',
   PROJECTION_SETTINGS: 'diariotrade_projection_settings_v1',
 } as const;
 
@@ -463,6 +466,27 @@ export function loadSelectedAccountIdPreference(): SelectedAccountId {
 export function saveSelectedAccountIdPreference(accountId: SelectedAccountId): void {
   try {
     localStorage.setItem(KEYS.SELECTED_ACCOUNT_ID, normalizeSelectedAccountId(accountId));
+  } catch {
+    // ignore
+  }
+}
+
+export function loadAccountCutoffTimestampPreference(): string {
+  try {
+    const raw = localStorage.getItem(KEYS.ACCOUNT_CUTOFF_TIMESTAMP);
+    if (!raw) return DEFAULT_ACCOUNT_CUTOFF_TIMESTAMP;
+    return normalizeAccountCutoffTimestamp(raw);
+  } catch {
+    return DEFAULT_ACCOUNT_CUTOFF_TIMESTAMP;
+  }
+}
+
+export function saveAccountCutoffTimestampPreference(timestamp: string): void {
+  try {
+    localStorage.setItem(
+      KEYS.ACCOUNT_CUTOFF_TIMESTAMP,
+      normalizeAccountCutoffTimestamp(timestamp),
+    );
   } catch {
     // ignore
   }

@@ -173,6 +173,7 @@ export function parseGoogleSheetWorkbookBuffer(
   arrayBuffer: ArrayBuffer,
   assetName: string,
   category: TradeCategory,
+  options?: { accountCutoffTimestamp?: string },
 ): GoogleSheetFetchResult {
   const cleanAsset = assetName.trim().toUpperCase();
   const { sheets, sheetNames } = parseExcelWorkbookBuffer(arrayBuffer, {
@@ -204,6 +205,7 @@ export function parseGoogleSheetWorkbookBuffer(
       exactStrategy,
       cleanAsset,
       {
+        accountCutoffTimestamp: options?.accountCutoffTimestamp,
         idBuilder: (ctx) =>
           buildDeterministicGoogleSheetTradeId({
             asset: cleanAsset,
@@ -246,6 +248,7 @@ export function parseGoogleSheetWorkbookBuffer(
  */
 export async function fetchAndParseGoogleSheetTrades(
   source: GoogleSheetSource,
+  options?: { accountCutoffTimestamp?: string },
 ): Promise<GoogleSheetFetchResult> {
   const exportUrl = buildGoogleSheetExportUrl(source.spreadsheetId);
   const assetName = source.asset.trim().toUpperCase();
@@ -292,5 +295,5 @@ export async function fetchAndParseGoogleSheetTrades(
     );
   }
 
-  return parseGoogleSheetWorkbookBuffer(arrayBuffer, assetName, source.category);
+  return parseGoogleSheetWorkbookBuffer(arrayBuffer, assetName, source.category, options);
 }

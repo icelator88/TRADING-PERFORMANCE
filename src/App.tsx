@@ -49,14 +49,16 @@ import { TRANSLATIONS } from './i18n/translations';
 import {
   type AccountId,
   type ActiveTab,
+  DEFAULT_ACCOUNT_CUTOFF_TIMESTAMP,
   DEFAULT_ACTIVE_ACCOUNT_ID,
   type GoogleSheetSource,
   type Language,
   MISSED_REASONS,
+  normalizeAccountCutoffTimestamp,
   normalizeExistingAccountId,
   normalizeSelectedAccountId,
   type PnlDistributionMode,
-  PROP_100K_START_DATE,
+  resolveAccountIdByCutoffTimestamp,
   type SelectedAccountId,
   type TradeCategory,
   type TradeRecord,
@@ -120,9 +122,11 @@ import {
   upsertImportedTrades,
 } from './utils/importer';
 import {
+  loadAccountCutoffTimestampPreference,
   loadActivePortfolioAssetsPreference,
   loadLanguagePreference,
   loadSelectedAccountIdPreference,
+  saveAccountCutoffTimestampPreference,
   saveActivePortfolioAssetsPreference,
   saveLanguagePreference,
   saveSelectedAccountIdPreference,
@@ -132,6 +136,9 @@ export function App() {
   const [lang, setLang] = useState<Language>(() => loadLanguagePreference());
   const [selectedAccountId, setSelectedAccountId] = useState<SelectedAccountId>(
     () => loadSelectedAccountIdPreference(),
+  );
+  const [accountCutoffTimestamp, setAccountCutoffTimestamp] = useState<string>(
+    () => loadAccountCutoffTimestampPreference(),
   );
   const [activeTab, setActiveTab] = useState<ActiveTab>('dashboard');
   const [selectedSetup, setSelectedSetup] = useState<string>('ALL');
@@ -270,6 +277,13 @@ export function App() {
     setFocusedMistakeFilter(null);
     saveSelectedAccountIdPreference(normalized);
     syncSettingsPatch({ selectedAccountId: normalized });
+  };
+
+  const handleAccountCutoffChange = (nextRaw: string) => {
+    if (!nextRaw.trim()) return;
+    const normalized = normalizeAccountCutoffTimestamp(nextRaw);
+    setAccountCutoffTimestamp(normalized);
+    saveAccountCutoffTimestampPreference(normalized);
   };
 
   const handleTabChange = (nextTab: ActiveTab) => {
@@ -647,10 +661,14 @@ export function App() {
       liveTrades.filter(
         (tr) =>
           tr.category === 'live' &&
-          tr.date >= PROP_100K_START_DATE &&
+          resolveAccountIdByCutoffTimestamp(
+            tr.date,
+            tr.entryTime,
+            accountCutoffTimestamp,
+          ) === DEFAULT_ACTIVE_ACCOUNT_ID &&
           normalizeExistingAccountId(tr.accountId) !== 'prop-100k-phase1',
       ),
-    [liveTrades],
+    [liveTrades, accountCutoffTimestamp],
   );
 
   const missedTradesEligibleFor100kMove = useMemo(
@@ -658,10 +676,14 @@ export function App() {
       missedTrades.filter(
         (tr) =>
           tr.category === 'missed' &&
-          tr.date >= PROP_100K_START_DATE &&
+          resolveAccountIdByCutoffTimestamp(
+            tr.date,
+            tr.entryTime,
+            accountCutoffTimestamp,
+          ) === DEFAULT_ACTIVE_ACCOUNT_ID &&
           normalizeExistingAccountId(tr.accountId) !== 'prop-100k-phase1',
       ),
-    [missedTrades],
+    [missedTrades, accountCutoffTimestamp],
   );
 
   const liveOutperformanceMap = useMemo(
@@ -855,18 +877,18 @@ export function App() {
     showLastSyncedOnly && lastSyncedTrades.length > 0;
 
   const prop100kCutoffDate = useMemo(() => {
+    const cutoffDatePart = accountCutoffTimestamp.slice(0, 10);
     if (selectedAccountId !== 'prop-100k-phase1') {
-      return PROP_100K_START_DATE;
+      return cutoffDatePart;
     }
     const validDates = accountScopedLiveTrades
       .map((tr) => tr.date)
       .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d));
     if (validDates.length === 0) {
-      return PROP_100K_START_DATE;
+      return cutoffDatePart;
     }
-    const earliest = validDates.reduce((min, d) => (d < min ? d : min), validDates[0]);
-    return earliest > PROP_100K_START_DATE ? earliest : PROP_100K_START_DATE;
-  }, [accountScopedLiveTrades, selectedAccountId]);
+    return validDates.reduce((min, d) => (d < min ? d : min), validDates[0]);
+  }, [accountScopedLiveTrades, selectedAccountId, accountCutoffTimestamp]);
 
   // Account-aware live start date per asset (YYYY-MM-DD) for aligned Dashboard comparison
   const liveStartDateByAsset = useMemo(() => {
@@ -1530,11 +1552,17 @@ export function App() {
       }
 
       const count = updatedRecords.length;
+      const cutoffDateFormatted = formatDisplayDate(accountCutoffTimestamp.slice(0, 10));
+      const cutoffTimePart = accountCutoffTimestamp.slice(11, 16);
+      const cutoffDisplay =
+        cutoffTimePart && cutoffTimePart !== '00:00'
+          ? `${cutoffDateFormatted} ${cutoffTimePart}`
+          : cutoffDateFormatted;
       setMove100kTargetCategory(null);
       showToast(
         lang === 'en'
-          ? `${count} trade${count === 1 ? '' : 's'} (>= 16/12/2026) moved to 100k - Phase 1.`
-          : `${count} trade (>= 16/12/2026) spostati su 100k - Phase 1.`,
+          ? `${count} trade${count === 1 ? '' : 's'} (>= ${cutoffDisplay}) moved to 100k - Phase 1.`
+          : `${count} trade (>= ${cutoffDisplay}) spostati su 100k - Phase 1.`,
       );
     } catch (err) {
       setFatalError(err instanceof Error ? err : new Error(String(err)));
@@ -1594,7 +1622,11 @@ export function App() {
           category: 'missed' as const,
           accountId: t.accountId
             ? normalizeExistingAccountId(t.accountId)
-            : DEFAULT_ACTIVE_ACCOUNT_ID,
+            : resolveAccountIdByCutoffTimestamp(
+                t.date,
+                t.entryTime,
+                accountCutoffTimestamp,
+              ),
           isMissed: true,
         };
       }
@@ -1612,7 +1644,11 @@ export function App() {
         category: 'live' as const,
         accountId: t.accountId
           ? normalizeExistingAccountId(t.accountId)
-          : DEFAULT_ACTIVE_ACCOUNT_ID,
+          : resolveAccountIdByCutoffTimestamp(
+              t.date,
+              t.entryTime,
+              accountCutoffTimestamp,
+            ),
         isMissed: false,
         missedReason: undefined,
       };
@@ -1797,7 +1833,9 @@ export function App() {
     addedMissed: TradeRecord[];
     updatedMissed: TradeRecord[];
   }> => {
-    const fetched = await fetchAndParseGoogleSheetTrades(source);
+    const fetched = await fetchAndParseGoogleSheetTrades(source, {
+      accountCutoffTimestamp,
+    });
     const targetCollection =
       source.category === 'missed' ? 'missedTrades' : 'trades';
 
@@ -2411,6 +2449,101 @@ export function App() {
     dashboardLiveStats.netR - dashboardBacktestStats.netR,
     2,
   );
+
+  const dashboardGapRecovery = useMemo(() => {
+    const btScope = isLiveAligned
+      ? visibleDashboardBacktestTrades
+      : liveAlignedBacktestTrades.length > 0
+        ? liveAlignedBacktestTrades
+        : visibleDashboardBacktestTrades;
+    const liveScope = visibleDashboardLiveTradesForStats;
+
+    if (btScope.length === 0 || liveScope.length === 0) {
+      return {
+        hasComparison: false,
+        worstGapR: 0,
+        currentGapR: 0,
+        recoveredR: 0,
+        recoveryPct: 0,
+        status: 'none' as const,
+      };
+    }
+
+    const dailyBt = new Map<string, number>();
+    btScope.forEach((tr) => {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(tr.date)) return;
+      dailyBt.set(tr.date, (dailyBt.get(tr.date) ?? 0) + (Number.isFinite(tr.netR) ? tr.netR : 0));
+    });
+
+    const dailyLive = new Map<string, number>();
+    liveScope.forEach((tr) => {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(tr.date)) return;
+      dailyLive.set(tr.date, (dailyLive.get(tr.date) ?? 0) + (Number.isFinite(tr.netR) ? tr.netR : 0));
+    });
+
+    const allDates = Array.from(new Set([...dailyBt.keys(), ...dailyLive.keys()])).sort();
+    let cumBt = 0;
+    let cumLive = 0;
+    let worstGapR = 0;
+    let currentGapR = 0;
+
+    allDates.forEach((d) => {
+      cumBt += dailyBt.get(d) ?? 0;
+      cumLive += dailyLive.get(d) ?? 0;
+      currentGapR = roundTo(cumLive - cumBt, 2);
+      if (currentGapR < worstGapR) {
+        worstGapR = currentGapR;
+      }
+    });
+
+    const hadNegativeGap = worstGapR < -0.05;
+    if (hadNegativeGap && currentGapR >= 0) {
+      return {
+        hasComparison: true,
+        worstGapR,
+        currentGapR,
+        recoveredR: roundTo(Math.abs(worstGapR), 2),
+        recoveryPct: 100,
+        status: 'recovered' as const,
+      };
+    }
+    if (hadNegativeGap && currentGapR < 0 && currentGapR > worstGapR + 0.05) {
+      const recoveredR = roundTo(currentGapR - worstGapR, 2);
+      const recoveryPct = Math.min(99, Math.max(1, Math.round((recoveredR / Math.abs(worstGapR)) * 100)));
+      return {
+        hasComparison: true,
+        worstGapR,
+        currentGapR,
+        recoveredR,
+        recoveryPct,
+        status: 'partial' as const,
+      };
+    }
+    if (currentGapR >= 0) {
+      return {
+        hasComparison: true,
+        worstGapR,
+        currentGapR,
+        recoveredR: 0,
+        recoveryPct: 100,
+        status: 'ahead' as const,
+      };
+    }
+    return {
+      hasComparison: true,
+      worstGapR,
+      currentGapR,
+      recoveredR: 0,
+      recoveryPct: 0,
+      status: 'open' as const,
+    };
+  }, [isLiveAligned, visibleDashboardBacktestTrades, liveAlignedBacktestTrades, visibleDashboardLiveTradesForStats]);
+
+  const cutoffButtonLabel = useMemo(() => {
+    const datePart = formatDisplayDate(accountCutoffTimestamp.slice(0, 10));
+    const timePart = accountCutoffTimestamp.slice(11, 16);
+    return timePart && timePart !== '00:00' ? `${datePart} ${timePart}` : datePart;
+  }, [accountCutoffTimestamp]);
 
   const backtestTableTrades = useMemo(() => {
     const base = applySearchAndSubFilters(dashboardPortfolioBacktest, 'backtest');
@@ -3604,6 +3737,75 @@ export function App() {
                       </div>
                     );
                   })()}
+                  {dashboardLiveStats.totalTrades > 0 && dashboardBacktestStats.totalTrades > 0 ? (
+                    (() => {
+                      const wrDelta = roundTo(
+                        dashboardLiveStats.winRatePct - dashboardBacktestStats.winRatePct,
+                        1,
+                      );
+                      const wrSign = wrDelta > 0 ? '+' : '';
+                      return (
+                        <div className="mt-1 space-y-1 font-mono text-[11px] text-slate-400 tabular-nums">
+                          <div>
+                            {lang === 'en'
+                              ? 'Win Rate Delta:'
+                              : lang === 'es'
+                                ? 'Diferencia WR:'
+                                : 'Scostamento WR:'}{' '}
+                            <span
+                              className={`font-semibold ${
+                                wrDelta >= 0 ? 'text-emerald-400' : 'text-amber-400'
+                              }`}
+                            >
+                              {wrSign}
+                              {wrDelta.toFixed(1)}%
+                            </span>{' '}
+                            <span>
+                              ({dashboardLiveStats.winRatePct.toFixed(1)}% vs{' '}
+                              {dashboardBacktestStats.winRatePct.toFixed(1)}%)
+                            </span>
+                          </div>
+                          {dashboardGapRecovery.hasComparison ? (
+                            <div>
+                              {dashboardGapRecovery.status === 'recovered' ? (
+                                <span className="text-emerald-400">
+                                  {lang === 'en'
+                                    ? `Prior gap (${formatR(dashboardGapRecovery.worstGapR)}) recovered`
+                                    : lang === 'es'
+                                      ? `Gap previo (${formatR(dashboardGapRecovery.worstGapR)}) recuperado`
+                                      : `Gap prec. (${formatR(dashboardGapRecovery.worstGapR)}) recuperato`}
+                                </span>
+                              ) : dashboardGapRecovery.status === 'partial' ? (
+                                <span className="text-sky-300">
+                                  {lang === 'en'
+                                    ? `Gap recovery: +${dashboardGapRecovery.recoveredR.toFixed(2)} R of ${Math.abs(dashboardGapRecovery.worstGapR).toFixed(2)} R (${dashboardGapRecovery.recoveryPct}%)`
+                                    : lang === 'es'
+                                      ? `Recuperación gap: +${dashboardGapRecovery.recoveredR.toFixed(2)} R de ${Math.abs(dashboardGapRecovery.worstGapR).toFixed(2)} R (${dashboardGapRecovery.recoveryPct}%)`
+                                      : `Recupero gap: +${dashboardGapRecovery.recoveredR.toFixed(2)} R su ${Math.abs(dashboardGapRecovery.worstGapR).toFixed(2)} R (${dashboardGapRecovery.recoveryPct}%)`}
+                                </span>
+                              ) : dashboardGapRecovery.status === 'ahead' ? (
+                                <span className="text-emerald-400">
+                                  {lang === 'en'
+                                    ? 'Aligned / ahead of Backtest'
+                                    : lang === 'es'
+                                      ? 'Alineado / sobre Backtest'
+                                      : 'Allineato / sopra Backtest'}
+                                </span>
+                              ) : (
+                                <span className="text-amber-400">
+                                  {lang === 'en'
+                                    ? `Open gap vs BT: ${formatR(dashboardGapRecovery.currentGapR)}`
+                                    : lang === 'es'
+                                      ? `Gap abierto vs BT: ${formatR(dashboardGapRecovery.currentGapR)}`
+                                      : `Gap aperto vs BT: ${formatR(dashboardGapRecovery.currentGapR)}`}
+                                </span>
+                              )}
+                            </div>
+                          ) : null}
+                        </div>
+                      );
+                    })()
+                  ) : null}
                 </div>
 
                 {(() => {
@@ -4542,17 +4744,40 @@ export function App() {
                   {t.journal.liveSubtitle}
                 </p>
               </div>
-              <button
-                type="button"
-                disabled={liveTradesEligibleFor100kMove.length === 0 || moving100kBusy}
-                onClick={() => setMove100kTargetCategory('live')}
-                className="inline-flex items-center gap-2 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-1.5 text-xs font-semibold text-emerald-200 transition-colors hover:border-emerald-400 hover:bg-emerald-500/20 disabled:cursor-not-allowed disabled:opacity-45 whitespace-nowrap"
-              >
-                <span>Move &gt;= 16/12/2026 trades to 100k - Phase 1</span>
-                <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 font-mono text-[10px] text-emerald-100">
-                  {liveTradesEligibleFor100kMove.length}
-                </span>
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="inline-flex items-center gap-1.5 rounded-lg border border-[#263042] bg-[#0B0E14] px-2.5 py-1 text-[11px] font-medium text-slate-300">
+                  <span className="text-slate-400">Cut-off:</span>
+                  <input
+                    type="datetime-local"
+                    step="1"
+                    aria-label="Account cut-off timestamp"
+                    value={accountCutoffTimestamp}
+                    onChange={(e) => handleAccountCutoffChange(e.target.value)}
+                    className="bg-transparent font-mono text-[11px] text-slate-100 focus:outline-none [color-scheme:dark]"
+                  />
+                </label>
+                {accountCutoffTimestamp !== DEFAULT_ACCOUNT_CUTOFF_TIMESTAMP ? (
+                  <button
+                    type="button"
+                    onClick={() => handleAccountCutoffChange(DEFAULT_ACCOUNT_CUTOFF_TIMESTAMP)}
+                    title="Ripristina cut-off predefinito (16/12/2026 00:00:00)"
+                    className="rounded-lg border border-[#263042] bg-[#0B0E14] px-2 py-1.5 font-mono text-[10px] text-slate-400 transition-colors hover:border-slate-500 hover:text-slate-200"
+                  >
+                    Reset
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  disabled={liveTradesEligibleFor100kMove.length === 0 || moving100kBusy}
+                  onClick={() => setMove100kTargetCategory('live')}
+                  className="inline-flex items-center gap-2 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-1.5 text-xs font-semibold text-emerald-200 transition-colors hover:border-emerald-400 hover:bg-emerald-500/20 disabled:cursor-not-allowed disabled:opacity-45 whitespace-nowrap"
+                >
+                  <span>Move &gt;= {cutoffButtonLabel} trades to 100k - Phase 1</span>
+                  <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 font-mono text-[10px] text-emerald-100">
+                    {liveTradesEligibleFor100kMove.length}
+                  </span>
+                </button>
+              </div>
             </div>
 
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
@@ -4765,17 +4990,40 @@ export function App() {
                   {t.journal.missedSubtitle}
                 </p>
               </div>
-              <button
-                type="button"
-                disabled={missedTradesEligibleFor100kMove.length === 0 || moving100kBusy}
-                onClick={() => setMove100kTargetCategory('missed')}
-                className="inline-flex items-center gap-2 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-1.5 text-xs font-semibold text-emerald-200 transition-colors hover:border-emerald-400 hover:bg-emerald-500/20 disabled:cursor-not-allowed disabled:opacity-45 whitespace-nowrap"
-              >
-                <span>Move &gt;= 16/12/2026 trades to 100k - Phase 1</span>
-                <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 font-mono text-[10px] text-emerald-100">
-                  {missedTradesEligibleFor100kMove.length}
-                </span>
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="inline-flex items-center gap-1.5 rounded-lg border border-[#263042] bg-[#0B0E14] px-2.5 py-1 text-[11px] font-medium text-slate-300">
+                  <span className="text-slate-400">Cut-off:</span>
+                  <input
+                    type="datetime-local"
+                    step="1"
+                    aria-label="Account cut-off timestamp"
+                    value={accountCutoffTimestamp}
+                    onChange={(e) => handleAccountCutoffChange(e.target.value)}
+                    className="bg-transparent font-mono text-[11px] text-slate-100 focus:outline-none [color-scheme:dark]"
+                  />
+                </label>
+                {accountCutoffTimestamp !== DEFAULT_ACCOUNT_CUTOFF_TIMESTAMP ? (
+                  <button
+                    type="button"
+                    onClick={() => handleAccountCutoffChange(DEFAULT_ACCOUNT_CUTOFF_TIMESTAMP)}
+                    title="Ripristina cut-off predefinito (16/12/2026 00:00:00)"
+                    className="rounded-lg border border-[#263042] bg-[#0B0E14] px-2 py-1.5 font-mono text-[10px] text-slate-400 transition-colors hover:border-slate-500 hover:text-slate-200"
+                  >
+                    Reset
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  disabled={missedTradesEligibleFor100kMove.length === 0 || moving100kBusy}
+                  onClick={() => setMove100kTargetCategory('missed')}
+                  className="inline-flex items-center gap-2 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-1.5 text-xs font-semibold text-emerald-200 transition-colors hover:border-emerald-400 hover:bg-emerald-500/20 disabled:cursor-not-allowed disabled:opacity-45 whitespace-nowrap"
+                >
+                  <span>Move &gt;= {cutoffButtonLabel} trades to 100k - Phase 1</span>
+                  <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 font-mono text-[10px] text-emerald-100">
+                    {missedTradesEligibleFor100kMove.length}
+                  </span>
+                </button>
+              </div>
             </div>
 
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -5174,7 +5422,7 @@ export function App() {
 
       <ConfirmModal
         isOpen={move100kTargetCategory !== null}
-        title="Move >= 16/12/2026 trades to 100k - Phase 1"
+        title={`Move >= ${cutoffButtonLabel} trades to 100k - Phase 1`}
         message={(() => {
           const list =
             move100kTargetCategory === 'missed'
@@ -5183,8 +5431,8 @@ export function App() {
           const sectionLabel =
             move100kTargetCategory === 'missed' ? 'Trade Non Presi' : 'Journal Reale';
           return lang === 'en'
-            ? `Reassign ${list.length} trade${list.length === 1 ? '' : 's'} dated on or after 16/12/2026 in "${sectionLabel}" from Prop 25k FundedNext (Archived) to "100k - Phase 1"?`
-            : `Vuoi riassegnare ${list.length} trade con data >= 16/12/2026 in "${sectionLabel}" da Prop 25k FundedNext (Archived) a "100k - Phase 1"?`;
+            ? `Reassign ${list.length} trade${list.length === 1 ? '' : 's'} at or after ${cutoffButtonLabel} in "${sectionLabel}" from Prop 25k FundedNext (Archived) to "100k - Phase 1"?`
+            : `Vuoi riassegnare ${list.length} trade con data/ora >= ${cutoffButtonLabel} in "${sectionLabel}" da Prop 25k FundedNext (Archived) a "100k - Phase 1"?`;
         })()}
         confirmLabel={
           moving100kBusy

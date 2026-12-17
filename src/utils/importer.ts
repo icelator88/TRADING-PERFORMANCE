@@ -4,6 +4,7 @@ import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import {
   type AccountId,
   ARCHIVED_ACCOUNT_ID,
+  DEFAULT_ACCOUNT_CUTOFF_TIMESTAMP,
   DEFAULT_ACTIVE_ACCOUNT_ID,
   type ExecutionClassification,
   type MappingField,
@@ -11,7 +12,9 @@ import {
   normalizeExecutionClassification,
   normalizeExistingAccountId,
   type OutcomeType,
+  parseExplicitAccountId,
   type ParsedSheetData,
+  resolveAccountIdByCutoffTimestamp,
   type TradeCategory,
   type TradeRecord,
 } from '../types/trading';
@@ -688,7 +691,11 @@ export function mergeImportedTradeWithExisting(
 
   const resolvedAccountId =
     category === 'live' || category === 'missed'
-      ? existing.accountId ?? incoming.accountId ?? ARCHIVED_ACCOUNT_ID
+      ? existing.accountId
+        ? normalizeExistingAccountId(existing.accountId)
+        : incoming.accountId
+          ? normalizeExistingAccountId(incoming.accountId)
+          : ARCHIVED_ACCOUNT_ID
       : undefined;
 
   const merged: TradeRecord = {
@@ -746,12 +753,35 @@ export function mergeImportedTradeWithExisting(
  * exact ID / Setup / Time tie-breakers when multiple trades share the same Date + Asset),
  * overwrites all trade fields on matches, and marks genuinely new rows as additions.
  */
+export function extractTradeTicketToken(trade: TradeRecord): string {
+  const extra = trade.extraColumns;
+  if (!extra) return '';
+  const ticketKeys = ['TICKET', 'TICKET ID', 'ORDER', 'ORDER ID', 'POSITION ID', 'DEAL', 'DEAL ID'];
+  for (const [k, v] of Object.entries(extra)) {
+    const normK = k.trim().toUpperCase().replace(/\s+/g, ' ');
+    if (ticketKeys.includes(normK)) {
+      const cleaned = String(v ?? '').trim().toUpperCase();
+      if (cleaned) return cleaned;
+    }
+  }
+  return '';
+}
+
 export function upsertImportedTrades(
   existingTrades: TradeRecord[],
   incomingTrades: TradeRecord[],
 ): UpsertImportedTradesResult {
+  const existingById = new Map<string, TradeRecord>();
+  const existingByTicket = new Map<string, TradeRecord[]>();
   const existingByDateAsset = new Map<string, TradeRecord[]>();
   existingTrades.forEach((tr) => {
+    if (tr.id) existingById.set(tr.id, tr);
+    const ticket = extractTradeTicketToken(tr);
+    if (ticket) {
+      const tArr = existingByTicket.get(ticket) ?? [];
+      tArr.push(tr);
+      existingByTicket.set(ticket, tArr);
+    }
     const key = buildTradeDateAssetKey(tr);
     const arr = existingByDateAsset.get(key) ?? [];
     arr.push(tr);
@@ -764,6 +794,32 @@ export function upsertImportedTrades(
   const normSetupKey = (tr: TradeRecord) =>
     normalizeSetupName(tr.setup || tr.strategy || 'S1').toUpperCase();
   const normTimeKey = (tr: TradeRecord) => normalizeImportTime(tr.entryTime);
+  const hasCompatibleTime = (a: TradeRecord, b: TradeRecord) => {
+    const ta = normTimeKey(a);
+    const tb = normTimeKey(b);
+    return ta === '' || tb === '' || ta === tb;
+  };
+
+  // Pass 0: Global exact Ticket or ID match (independent of sheet row index or edited fields)
+  incomingTrades.forEach((incoming, idx) => {
+    if (incoming.id) {
+      const idMatch = existingById.get(incoming.id);
+      if (idMatch && !claimedExistingIds.has(idMatch.id)) {
+        claimedExistingIds.add(idMatch.id);
+        matchedPairByIncomingIdx.set(idx, idMatch);
+        return;
+      }
+    }
+    const incTicket = extractTradeTicketToken(incoming);
+    if (incTicket) {
+      const ticketCandidates = existingByTicket.get(incTicket) ?? [];
+      const ticketMatch = ticketCandidates.find((cand) => !claimedExistingIds.has(cand.id));
+      if (ticketMatch) {
+        claimedExistingIds.add(ticketMatch.id);
+        matchedPairByIncomingIdx.set(idx, ticketMatch);
+      }
+    }
+  });
 
   const runPass = (
     predicate: (existing: TradeRecord, incoming: TradeRecord) => boolean,
@@ -783,10 +839,24 @@ export function upsertImportedTrades(
     });
   };
 
-  // Pass 1: Exact ID within Date + Asset
-  runPass((cand, inc) => Boolean(inc.id && cand.id === inc.id));
+  // Pass 1: Same Setup + same EntryTime + same Direction within Date + Asset
+  runPass(
+    (cand, inc) =>
+      normSetupKey(cand) === normSetupKey(inc) &&
+      cand.bias === inc.bias &&
+      normTimeKey(cand) !== '' &&
+      normTimeKey(cand) === normTimeKey(inc),
+  );
 
-  // Pass 2: Same Setup + same EntryTime within Date + Asset
+  // Pass 2: Fallback by Asset + Open Date/Time + Direction (Bias)
+  runPass(
+    (cand, inc) =>
+      cand.bias === inc.bias &&
+      normTimeKey(cand) !== '' &&
+      normTimeKey(cand) === normTimeKey(inc),
+  );
+
+  // Pass 3: Same Setup + same EntryTime within Date + Asset
   runPass(
     (cand, inc) =>
       normSetupKey(cand) === normSetupKey(inc) &&
@@ -794,20 +864,26 @@ export function upsertImportedTrades(
       normTimeKey(cand) === normTimeKey(inc),
   );
 
-  // Pass 3: Same Setup OR same EntryTime within Date + Asset
+  // Pass 4: Same Setup + same Direction (when entryTime is missing or matches)
   runPass(
     (cand, inc) =>
-      normSetupKey(cand) === normSetupKey(inc) ||
-      (normTimeKey(cand) !== '' && normTimeKey(cand) === normTimeKey(inc)),
+      normSetupKey(cand) === normSetupKey(inc) &&
+      cand.bias === inc.bias &&
+      hasCompatibleTime(cand, inc),
   );
 
-  // Pass 4: Fallback match purely by Date + Asset (preferring same bias/tableTag)
+  // Pass 5: Fallback by Date + Asset + Setup/Direction with compatible time
+  runPass(
+    (cand, inc) =>
+      normSetupKey(cand) === normSetupKey(inc) && hasCompatibleTime(cand, inc),
+  );
   runPass(
     (cand, inc) =>
       cand.bias === inc.bias &&
-      extractTableAssetTag(cand.id) === extractTableAssetTag(inc.id),
+      extractTableAssetTag(cand.id) === extractTableAssetTag(inc.id) &&
+      hasCompatibleTime(cand, inc),
   );
-  runPass(() => true);
+  runPass((cand, inc) => cand.bias === inc.bias && hasCompatibleTime(cand, inc));
 
   const addedTrades: TradeRecord[] = [];
   const updatedTrades: TradeRecord[] = [];
@@ -1138,7 +1214,11 @@ function resolveHeaderColumns(row: unknown[]): {
       matchedNamedCount++;
       maxIdx = Math.max(maxIdx, idx);
     } else if (
-      (label === 'ACCOUNT ID' || label === 'ACCOUNT' || label === 'CONTO') &&
+      (label === 'ACCOUNT ID' ||
+        label === 'ACCOUNT' ||
+        label === 'CONTO' ||
+        label === 'ACCOUNT NAME' ||
+        label === 'CONTO / ACCOUNT') &&
       detected.accountId === undefined
     ) {
       detected.accountId = idx;
@@ -1796,7 +1876,13 @@ export function autoDetectColumnMapping(headers: string[]): Record<string, Mappi
       mapping[h] = 'setup';
     } else if (upper === 'RISK %' || upper === 'RISCHIO %' || upper === 'RISK') {
       mapping[h] = 'riskPct';
-    } else if (upper === 'ACCOUNT ID' || upper === 'ACCOUNT' || upper === 'CONTO') {
+    } else if (
+      upper === 'ACCOUNT ID' ||
+      upper === 'ACCOUNT' ||
+      upper === 'CONTO' ||
+      upper === 'ACCOUNT NAME' ||
+      upper === 'CONTO / ACCOUNT'
+    ) {
       mapping[h] = 'accountId';
     } else if (upper === 'TARGET RR' || upper === 'TARGET R' || upper === 'RR TARGET') {
       mapping[h] = 'targetRR';
@@ -1932,13 +2018,13 @@ export function buildTradesFromSheet(
     idBuilder?: (ctx: BuildTradeIdContext) => string;
     tableIndexOffset?: number;
     defaultAccountId?: AccountId;
+    accountCutoffTimestamp?: string;
   },
 ): TradeRecord[] {
   const trades: TradeRecord[] = [];
   const now = Date.now();
   const fallbackAsset = defaultAsset.trim().toUpperCase() || 'CHF/JPY';
   const tableIndexOffset = options?.tableIndexOffset ?? 0;
-  const hasExplicitAccountColumn = sheet.headers.some((h) => mapping[h] === 'accountId');
 
   sheet.rows.forEach((rawRow, idx) => {
     const fieldValues: Partial<Record<MappingField, string>> = {};
@@ -2025,11 +2111,22 @@ export function buildTradesFromSheet(
           (outcome === 'UNFILLED' ? 'Ordine Non Fillato' : MISSED_REASONS[0])
         : undefined;
 
+    const explicitAccountId = parseExplicitAccountId(fieldValues.accountId);
     const resolvedAccountId: AccountId | undefined =
       finalCategory === 'live' || finalCategory === 'missed'
-        ? hasExplicitAccountColumn
-          ? normalizeExistingAccountId(fieldValues.accountId)
-          : options?.defaultAccountId ?? DEFAULT_ACTIVE_ACCOUNT_ID
+        ? explicitAccountId ??
+          (options?.accountCutoffTimestamp
+            ? resolveAccountIdByCutoffTimestamp(
+                parsedDate,
+                normEntryTime,
+                options.accountCutoffTimestamp,
+              )
+            : options?.defaultAccountId ??
+              resolveAccountIdByCutoffTimestamp(
+                parsedDate,
+                normEntryTime,
+                DEFAULT_ACCOUNT_CUTOFF_TIMESTAMP,
+              ))
         : undefined;
 
     const rowIndex = Number.parseInt(rawRow.__rowIndex ?? '', 10) || idx + 1;

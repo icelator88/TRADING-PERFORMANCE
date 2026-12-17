@@ -41,6 +41,7 @@ export interface TradingAccountConfig {
 export const DEFAULT_ACTIVE_ACCOUNT_ID: AccountId = 'prop-100k-phase1';
 export const ARCHIVED_ACCOUNT_ID: AccountId = 'prop-25k-fundednext-archived';
 export const PROP_100K_START_DATE = '2026-12-16';
+export const DEFAULT_ACCOUNT_CUTOFF_TIMESTAMP = '2026-12-16T00:00:00';
 
 export const TRADING_ACCOUNTS: readonly TradingAccountConfig[] = [
   {
@@ -56,13 +57,92 @@ export const TRADING_ACCOUNTS: readonly TradingAccountConfig[] = [
   },
 ] as const;
 
-export function normalizeExistingAccountId(raw: unknown): AccountId {
-  const val = typeof raw === 'string' ? raw.trim() : '';
-  if (val === 'prop-100k-phase1') return 'prop-100k-phase1';
-  if (val === 'prop-25k-fundednext-archived' || val === 'prop-25k-archived') {
+export function parseExplicitAccountId(raw: unknown): AccountId | null {
+  const val = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  if (!val) return null;
+  if (
+    val === 'prop-100k-phase1' ||
+    val === '100k - phase 1' ||
+    val === '100k-phase1' ||
+    val === '100k phase 1' ||
+    val === '100k' ||
+    val === 'phase 1' ||
+    val === 'phase1' ||
+    val.includes('100k') ||
+    val.includes('phase 1') ||
+    val.includes('phase1')
+  ) {
+    return 'prop-100k-phase1';
+  }
+  if (
+    val === 'prop-25k-fundednext-archived' ||
+    val === 'prop-25k-archived' ||
+    val === 'prop 25k fundednext (archived)' ||
+    val === '25k' ||
+    val === 'fundednext' ||
+    val.includes('25k') ||
+    val.includes('fundednext') ||
+    val.includes('archived')
+  ) {
     return 'prop-25k-fundednext-archived';
   }
-  return ARCHIVED_ACCOUNT_ID;
+  return null;
+}
+
+export function normalizeAccountCutoffTimestamp(raw: unknown): string {
+  const s = typeof raw === 'string' ? raw.trim() : '';
+  if (!s) return DEFAULT_ACCOUNT_CUTOFF_TIMESTAMP;
+  const fullMatch = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?/.exec(s);
+  if (fullMatch) {
+    const [, d, hh, mm, ss] = fullMatch;
+    const hNum = Number(hh);
+    const mNum = Number(mm);
+    const sNum = Number(ss ?? '00');
+    if (hNum <= 23 && mNum <= 59 && sNum <= 59) {
+      return `${d}T${hh}:${mm}:${String(sNum).padStart(2, '0')}`;
+    }
+  }
+  const dateOnlyMatch = /^(\d{4}-\d{2}-\d{2})$/.exec(s);
+  if (dateOnlyMatch) {
+    return `${dateOnlyMatch[1]}T00:00:00`;
+  }
+  return DEFAULT_ACCOUNT_CUTOFF_TIMESTAMP;
+}
+
+export function buildTradeComparableTimestamp(
+  date?: string,
+  entryTime?: string,
+): string | null {
+  const cleanDate = String(date ?? '').trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanDate)) return null;
+  const rawTime = String(entryTime ?? '').trim();
+  if (!rawTime) return `${cleanDate}T00:00:00`;
+  const timeMatch = /^(\d{1,2})[:.](\d{2})(?:[:.](\d{2}))?/.exec(rawTime);
+  if (!timeMatch) return `${cleanDate}T00:00:00`;
+  const hh = Number(timeMatch[1]);
+  const mm = Number(timeMatch[2]);
+  const ss = Number(timeMatch[3] ?? '0');
+  if (!Number.isFinite(hh) || !Number.isFinite(mm) || hh > 23 || mm > 59 || ss > 59) {
+    return `${cleanDate}T00:00:00`;
+  }
+  return `${cleanDate}T${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}`;
+}
+
+export function resolveAccountIdByCutoffTimestamp(
+  date?: string,
+  entryTime?: string,
+  cutoffTimestamp: string = DEFAULT_ACCOUNT_CUTOFF_TIMESTAMP,
+): AccountId {
+  const tradeTs = buildTradeComparableTimestamp(date, entryTime);
+  if (!tradeTs) return ARCHIVED_ACCOUNT_ID;
+  const normalizedCutoff = normalizeAccountCutoffTimestamp(cutoffTimestamp);
+  return tradeTs < normalizedCutoff
+    ? ARCHIVED_ACCOUNT_ID
+    : DEFAULT_ACTIVE_ACCOUNT_ID;
+}
+
+export function normalizeExistingAccountId(raw: unknown): AccountId {
+  return parseExplicitAccountId(raw) ?? ARCHIVED_ACCOUNT_ID;
 }
 
 export function normalizeSelectedAccountId(raw: unknown): SelectedAccountId {
