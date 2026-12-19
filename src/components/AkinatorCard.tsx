@@ -16,6 +16,7 @@ import type {
 } from '../types/trading';
 import {
   calculateAkinatorFullAnalytics,
+  calculateBacktestWindowKpis,
   formatDisplayDate,
   formatMonthShortLabel,
   formatR,
@@ -26,6 +27,7 @@ import { InfoTooltip } from './InfoTooltip';
 interface AkinatorCardProps {
   backtestTrades: TradeRecord[];
   titolariAssetSet: Set<string>;
+  assetFilter?: string;
   lang: Language;
   t: TranslationSet;
   onTogglePortfolioAsset?: (asset: string) => void;
@@ -94,6 +96,7 @@ function regimeBadgeMeta(regime: PersistenceRegime, lang: Language): {
 export const AkinatorCard = memo(function AkinatorCard({
   backtestTrades,
   titolariAssetSet,
+  assetFilter = 'ALL',
   lang,
   t,
   onTogglePortfolioAsset,
@@ -115,6 +118,35 @@ export const AkinatorCard = memo(function AkinatorCard({
       ),
     [backtestTrades, titolariAssetSet, timeframe, lang],
   );
+
+  // PART 1: Primary 4-card KPI bar synced with Backtest-only trades, strategy filter (pre-applied),
+  // active assetFilter, Akinator scopeFilter (Tutti / Titolari / Panchina), and rolling timeframe (1M / 3M).
+  const kpiSummary = useMemo(() => {
+    const windowMonthSet = new Set(analytics.windowMonthKeys);
+    const normalizedAssetFilter = assetFilter.trim().toUpperCase();
+    const hasAssetFilter =
+      normalizedAssetFilter !== '' && normalizedAssetFilter !== 'ALL';
+
+    const scopedWindowTrades = backtestTrades.filter((tr) => {
+      if (tr.category !== 'backtest') return false;
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(tr.date)) return false;
+      if (!windowMonthSet.has(tr.date.slice(0, 7))) return false;
+      const assetKey = tr.asset.trim().toUpperCase();
+      if (hasAssetFilter && assetKey !== normalizedAssetFilter) return false;
+      const isTitolare = titolariAssetSet.has(assetKey);
+      if (scopeFilter === 'titolari' && !isTitolare) return false;
+      if (scopeFilter === 'panchina' && isTitolare) return false;
+      return true;
+    });
+
+    return calculateBacktestWindowKpis(scopedWindowTrades);
+  }, [
+    backtestTrades,
+    analytics.windowMonthKeys,
+    assetFilter,
+    scopeFilter,
+    titolariAssetSet,
+  ]);
 
   const scan = analytics.portfolioScan;
   const hasBacktest = analytics.allBacktestAssets.length > 0;
@@ -199,33 +231,231 @@ export const AkinatorCard = memo(function AkinatorCard({
 
   const isEn = lang === 'en';
   const isEs = lang === 'es';
+  const normalizedAssetFilter = assetFilter.trim().toUpperCase();
+  const activeAssetLabel =
+    normalizedAssetFilter !== '' && normalizedAssetFilter !== 'ALL'
+      ? normalizedAssetFilter
+      : null;
+  const scopeLabel =
+    scopeFilter === 'titolari'
+      ? 'Titolari'
+      : scopeFilter === 'panchina'
+        ? 'Panchina'
+        : isEn
+          ? 'All'
+          : isEs
+            ? 'Todos'
+            : 'Tutti';
+
+  const avgRRDisplay = kpiSummary.avgRRInfinite
+    ? '∞'
+    : kpiSummary.avgRR !== null
+      ? `1 : ${kpiSummary.avgRR.toFixed(2)}`
+      : '—';
+  const profitFactorDisplay = kpiSummary.profitFactorInfinite
+    ? '∞'
+    : kpiSummary.profitFactor !== null
+      ? kpiSummary.profitFactor.toFixed(2)
+      : '—';
+  const avgTradesPerWeekDisplay =
+    kpiSummary.avgTradesPerWeek !== null
+      ? `${kpiSummary.avgTradesPerWeek.toFixed(1)} ${isEn ? '/ wk' : isEs ? '/ sem' : '/ sett'}`
+      : '—';
+  const expectancyDisplay =
+    kpiSummary.expectancyR !== null ? formatR(kpiSummary.expectancyR) : '—';
 
   return (
-    <section
-      aria-label={t.akinator.title}
-      className="rounded-lg border border-amber-500/45 bg-[#121721] p-6 shadow-sm"
-    >
-      {/* Header with Rolling 1M/3M Timeframe & Scope Toggle (Default: Tutti) */}
-      <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[#1E2634] pb-4">
-        <div className="min-w-0">
+    <>
+      {/* PART 1: Primary 4-Card KPI Summary Bar Directly Above Akinator (Backtest Only) */}
+      <div
+        aria-label={isEn ? 'Backtest KPI Summary' : 'Riepilogo KPI Backtest'}
+        className="space-y-2"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2 px-0.5 text-[11px] text-slate-400">
           <div className="flex flex-wrap items-center gap-2">
-            <h2 className="text-lg font-bold tracking-tight text-slate-100">
-              {t.akinator.title}
-            </h2>
-            <span className="rounded border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 font-mono text-[10px] font-semibold text-amber-300">
+            <span className="font-semibold uppercase tracking-wider text-slate-300">
+              {isEn
+                ? 'Backtest Core KPIs'
+                : isEs
+                  ? 'KPIs Principales Backtest'
+                  : 'KPI Principali Backtest'}
+            </span>
+            <span className="rounded border border-amber-500/35 bg-amber-500/10 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-amber-300">
               Backtest Only
             </span>
-            <InfoTooltip
-              align="left"
-              text={
-                isEn
-                  ? 'Strictly scans ALL Backtest assets (both Titolari and Panchina), excluding all Real Journal entries. Weekly triggers use Mon–Fri weeks strictly < -3.0 R.'
-                  : isEs
-                    ? 'Escanea TODOS los activos Backtest (Titolari y Panchina), excluyendo Journal Reale. Los triggers usan semanas Lun–Vie estrictamente < -3.0 R.'
-                    : 'Scansiona TUTTI gli asset presenti nel Backtest (sia Titolari sia Panchina), escludendo al 100% il Journal Reale. I trigger usano settimane Lun–Ven strettamente < -3.0 R.'
-              }
-            />
           </div>
+          <span className="font-mono text-[11px] text-slate-400 tabular-nums">
+            {timeframe} ({analytics.windowMonthLabels.join(' · ')}) · {scopeLabel}
+            {activeAssetLabel ? ` · ${activeAssetLabel}` : ''} · n={kpiSummary.tradeCount}
+          </span>
+        </div>
+
+        <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+          {/* 1. RR Medio */}
+          <div className="rounded-lg border border-[#1E2634] bg-[#121721] p-4 shadow-sm">
+            <div className="flex items-center justify-between gap-2 text-xs font-medium text-slate-400">
+              <span>
+                {isEn
+                  ? 'Avg Risk-Reward (R:R)'
+                  : isEs
+                    ? 'R:R Medio'
+                    : 'RR Medio'}
+              </span>
+              <InfoTooltip
+                align="left"
+                text={
+                  isEn
+                    ? 'Average winning trade R divided by the absolute value of average losing trade R (Backtest only, synced with active filters).'
+                    : 'Media dei trade vincenti (R > 0) divisa per il valore assoluto della media dei trade perdenti (R < 0). Solo Backtest.'
+                }
+              />
+            </div>
+            <div
+              className={`mt-1.5 font-mono text-2xl font-bold tabular-nums ${
+                kpiSummary.avgRRInfinite || (kpiSummary.avgRR !== null && kpiSummary.avgRR >= 1)
+                  ? 'text-emerald-400'
+                  : kpiSummary.avgRR !== null
+                    ? 'text-amber-300'
+                    : 'text-slate-400'
+              }`}
+            >
+              {avgRRDisplay}
+            </div>
+            <div className="mt-1 font-mono text-[11px] text-slate-400 tabular-nums">
+              {kpiSummary.avgWinR !== null ? `W ${formatR(kpiSummary.avgWinR)}` : 'W —'} ·{' '}
+              {kpiSummary.avgLossAbsR !== null
+                ? `L -${kpiSummary.avgLossAbsR.toFixed(2)} R`
+                : 'L —'}
+            </div>
+          </div>
+
+          {/* 2. Trade Settimanali Medi */}
+          <div className="rounded-lg border border-[#1E2634] bg-[#121721] p-4 shadow-sm">
+            <div className="flex items-center justify-between gap-2 text-xs font-medium text-slate-400">
+              <span>
+                {isEn
+                  ? 'Avg Trades / Week'
+                  : isEs
+                    ? 'Trades / Semana'
+                    : 'Trade Settimanali Medi'}
+              </span>
+              <InfoTooltip
+                align="left"
+                text={
+                  isEn
+                    ? 'Total Backtest trades grouped into Mon–Fri calendar weeks divided by the number of active evaluated Mon–Fri weeks in the selected window.'
+                    : 'Totale trade Backtest raggruppati per settimane di calendario Lun–Ven diviso il numero di settimane Lun–Ven attive nella finestra selezionata.'
+                }
+              />
+            </div>
+            <div className="mt-1.5 font-mono text-2xl font-bold text-slate-100 tabular-nums">
+              {avgTradesPerWeekDisplay}
+            </div>
+            <div className="mt-1 font-mono text-[11px] text-slate-400 tabular-nums">
+              {kpiSummary.monFriTradeCount} trade · {kpiSummary.activeWeeksCount}{' '}
+              {isEn ? 'Mon–Fri wks' : isEs ? 'sem. Lun–Vie' : 'sett. Lun–Ven'}
+            </div>
+          </div>
+
+          {/* 3. Profit Factor */}
+          <div className="rounded-lg border border-[#1E2634] bg-[#121721] p-4 shadow-sm">
+            <div className="flex items-center justify-between gap-2 text-xs font-medium text-slate-400">
+              <span>Profit Factor</span>
+              <InfoTooltip
+                align="right"
+                text={
+                  isEn
+                    ? 'Gross profit in R (sum of trades with R > 0) divided by the absolute value of gross loss in R (sum of trades with R < 0). Backtest only.'
+                    : 'Profitto lordo in R (somma trade con R > 0) diviso il valore assoluto della perdita lorda in R (somma trade con R < 0). Solo Backtest.'
+                }
+              />
+            </div>
+            <div
+              className={`mt-1.5 font-mono text-2xl font-bold tabular-nums ${
+                kpiSummary.profitFactorInfinite ||
+                (kpiSummary.profitFactor !== null && kpiSummary.profitFactor >= 1)
+                  ? 'text-emerald-400'
+                  : kpiSummary.profitFactor !== null
+                    ? 'text-rose-400'
+                    : 'text-slate-400'
+              }`}
+            >
+              {profitFactorDisplay}
+            </div>
+            <div className="mt-1 font-mono text-[11px] text-slate-400 tabular-nums">
+              <span className="text-emerald-400/90">
+                +{kpiSummary.grossProfitR.toFixed(2)}R
+              </span>{' '}
+              /{' '}
+              <span className="text-rose-400/90">
+                -{kpiSummary.grossLossAbsR.toFixed(2)}R
+              </span>
+            </div>
+          </div>
+
+          {/* 4. Expectancy */}
+          <div className="rounded-lg border border-[#1E2634] bg-[#121721] p-4 shadow-sm">
+            <div className="flex items-center justify-between gap-2 text-xs font-medium text-slate-400">
+              <span>
+                {isEn
+                  ? 'Expectancy (R)'
+                  : isEs
+                    ? 'Esperanza (R)'
+                    : 'Aspettativa (R)'}
+              </span>
+              <InfoTooltip
+                align="right"
+                text={
+                  isEn
+                    ? '(Win Rate × Avg Win R) − (Loss Rate × |Avg Loss R|), equivalent to Total Net R ÷ Total Backtest Trades in the selected window.'
+                    : '(Win Rate × Avg Win R) − (Loss Rate × |Avg Loss R|), equivalente al Net R Totale ÷ Trade Backtest totali nella finestra selezionata.'
+                }
+              />
+            </div>
+            <div
+              className={`mt-1.5 font-mono text-2xl font-bold tabular-nums ${
+                kpiSummary.expectancyR !== null
+                  ? rColorClass(kpiSummary.expectancyR)
+                  : 'text-slate-400'
+              }`}
+            >
+              {expectancyDisplay}
+            </div>
+            <div className="mt-1 font-mono text-[11px] text-slate-400 tabular-nums">
+              Net {formatR(kpiSummary.totalNetR)} · n={kpiSummary.tradeCount}
+              {kpiSummary.unfilledCount > 0 && kpiSummary.expectancyExclUnfilledR !== null
+                ? ` · ex.UF ${formatR(kpiSummary.expectancyExclUnfilledR)}`
+                : ''}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <section
+        aria-label={t.akinator.title}
+        className="rounded-lg border border-amber-500/45 bg-[#121721] p-6 shadow-sm"
+      >
+        {/* Header with Rolling 1M/3M Timeframe & Scope Toggle (Default: Tutti) */}
+        <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[#1E2634] pb-4">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-lg font-bold tracking-tight text-slate-100">
+                {t.akinator.title}
+              </h2>
+              <span className="rounded border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 font-mono text-[10px] font-semibold text-amber-300">
+                Backtest Only
+              </span>
+              <InfoTooltip
+                align="left"
+                text={
+                  isEn
+                    ? 'Strictly scans ALL Backtest assets (Titolari and Panchina), excluding Real Journal entries. A single negative month is a physiological drawdown (1/2 mo); AVOID / Bench triggers strictly after 2 consecutive negative calendar months.'
+                    : isEs
+                      ? 'Escanea TODOS los activos Backtest (Titolari y Panchina), excluyendo Journal Reale. Un solo mes negativo es un drawdown fisiológico (1/2 meses); EVITAR se activa solo tras 2 meses negativos consecutivos.'
+                      : 'Scansiona TUTTI gli asset del Backtest (Titolari e Panchina), escludendo al 100% il Journal Reale. Un singolo mese negativo è drawdown fisiologico (1/2 mesi); EVITA / Panchina scatta solo dopo 2 mesi negativi consecutivi.'
+                }
+              />
+            </div>
           <p className="mt-1 text-xs text-slate-400">
             {isEn
               ? `All-asset Backtest scan (Titolari + Panchina) · Rolling window: ${analytics.windowMonthLabels.join(' · ')}`
@@ -375,7 +605,7 @@ export const AkinatorCard = memo(function AkinatorCard({
                   {analytics.negativeCount}
                 </span>
                 <span className="text-[11px] text-slate-400">
-                  {isEn ? 'assets' : 'asset'} ({timeframe})
+                  {isEn ? 'assets (2 red mo.)' : 'asset (2 mesi −)'}
                 </span>
               </div>
               <div className="mt-1.5 font-mono text-[11px] text-slate-400 tabular-nums">
@@ -511,8 +741,8 @@ export const AkinatorCard = memo(function AkinatorCard({
                   align="left"
                   text={
                     isEn
-                      ? 'Ranked best to worst by Net R in the selected rolling window. Opportunity status checks month-by-month persistence (+→+ continuation vs −→− weakness).'
-                      : 'Ordinati dal migliore al peggiore per Net R nella finestra selezionata. Lo stato valuta la persistenza mensile (+→+ continuazione positiva vs −→− debolezza persistente).'
+                      ? 'Ranked best to worst by Net R in the selected window. Status is evaluated consistently from M, M-1, and 3M Backtest history: POSITIVE when M > 0 and (M-1 > 0 or 3M Net R > 0); AVOID only after 2 consecutive negative calendar months; 1 red month is physiological drawdown (1/2 mo).'
+                      : 'Ordinati dal migliore al peggiore per Net R nella finestra. Stato identico tra 1M e 3M (calcolato su M, M-1 e 3M Backtest): POSITIVO se M > 0 e (M-1 > 0 o 3M > 0); EVITA solo dopo 2 mesi consecutivi in perdita; 1 mese rosso è drawdown fisiologico (1/2 mesi).'
                   }
                 />
               </div>
@@ -660,36 +890,60 @@ export const AkinatorCard = memo(function AkinatorCard({
                               : '0.00 R'}
                           </td>
                           <td className="px-3 py-2.5 font-sans whitespace-nowrap">
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <span
-                                className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-bold tracking-wide ${badge.className}`}
-                              >
-                                {row.regime === 'positive' ? (
-                                  <ArrowUpRight className="h-3 w-3 shrink-0" />
-                                ) : row.regime === 'negative' ? (
-                                  <ArrowDownRight className="h-3 w-3 shrink-0" />
-                                ) : (
-                                  <Minus className="h-3 w-3 shrink-0" />
-                                )}
-                                <span>{badge.label}</span>
-                              </span>
-                              {row.promotionCandidate && onTogglePortfolioAsset ? (
-                                <button
-                                  type="button"
-                                  onClick={() => onTogglePortfolioAsset(row.asset)}
-                                  className="rounded border border-amber-400/50 bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-200 transition-colors hover:bg-amber-500/25"
+                            <div className="flex flex-col items-start gap-1">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span
+                                  title={
+                                    isEn
+                                      ? `M: ${row.currentMonthNetR !== null ? formatR(row.currentMonthNetR) : '—'} · M-1: ${row.prevMonthNetR !== null ? formatR(row.prevMonthNetR) : '—'} · 3M: ${formatR(row.rolling3MNetR)}`
+                                      : `M: ${row.currentMonthNetR !== null ? formatR(row.currentMonthNetR) : '—'} · M-1: ${row.prevMonthNetR !== null ? formatR(row.prevMonthNetR) : '—'} · 3M: ${formatR(row.rolling3MNetR)}`
+                                  }
+                                  className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-bold tracking-wide ${badge.className}`}
                                 >
-                                  {isEn ? 'Promote' : 'Promuovi'}
-                                </button>
-                              ) : null}
-                              {row.benchCandidate && onTogglePortfolioAsset ? (
-                                <button
-                                  type="button"
-                                  onClick={() => onTogglePortfolioAsset(row.asset)}
-                                  className="rounded border border-rose-400/50 bg-rose-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-rose-200 transition-colors hover:bg-rose-500/25"
-                                >
-                                  {isEn ? 'Bench' : 'Panchina'}
-                                </button>
+                                  {row.regime === 'positive' ? (
+                                    <ArrowUpRight className="h-3 w-3 shrink-0" />
+                                  ) : row.regime === 'negative' ? (
+                                    <ArrowDownRight className="h-3 w-3 shrink-0" />
+                                  ) : (
+                                    <Minus className="h-3 w-3 shrink-0" />
+                                  )}
+                                  <span>{badge.label}</span>
+                                </span>
+                                {row.promotionCandidate && onTogglePortfolioAsset ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => onTogglePortfolioAsset(row.asset)}
+                                    className="rounded border border-amber-400/50 bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-200 transition-colors hover:bg-amber-500/25"
+                                  >
+                                    {isEn ? 'Promote' : 'Promuovi'}
+                                  </button>
+                                ) : null}
+                                {row.benchCandidate && onTogglePortfolioAsset ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => onTogglePortfolioAsset(row.asset)}
+                                    className="rounded border border-rose-400/50 bg-rose-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-rose-200 transition-colors hover:bg-rose-500/25"
+                                  >
+                                    {isEn ? 'Bench' : 'Panchina'}
+                                  </button>
+                                ) : null}
+                              </div>
+                              {row.isPhysiologicalDrawdown1Of2 ? (
+                                <span className="font-mono text-[10px] text-amber-300/90">
+                                  {isEn
+                                    ? 'Physiological DD (1/2 mo — no bench)'
+                                    : isEs
+                                      ? 'Drawdown fisiológico (1/2 meses)'
+                                      : 'Drawdown fisiologico (1/2 mesi — non panchinare)'}
+                                </span>
+                              ) : row.regime === 'negative' ? (
+                                <span className="font-mono text-[10px] text-rose-300/90">
+                                  {isEn
+                                    ? `${row.consecutiveRedMonths} consecutive negative mo.`
+                                    : isEs
+                                      ? `${row.consecutiveRedMonths} meses negativos consecutivos`
+                                      : `${row.consecutiveRedMonths} mesi negativi consecutivi`}
+                                </span>
                               ) : null}
                             </div>
                           </td>
@@ -1186,5 +1440,6 @@ export const AkinatorCard = memo(function AkinatorCard({
         </div>
       )}
     </section>
+    </>
   );
 });

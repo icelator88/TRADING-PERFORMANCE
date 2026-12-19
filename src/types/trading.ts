@@ -326,9 +326,14 @@ export interface AkinatorAssetRankingRow {
   monthlyBreakdown: AssetMonthBucket[];
   priorMonthR: number | null; // month immediately preceding window (or M-1 in 1M)
   priorMonthKey: string | null;
+  currentMonthNetR: number | null;
+  prevMonthNetR: number | null;
+  rolling3MNetR: number;
+  consecutiveRedMonths: number;
+  isPhysiologicalDrawdown1Of2: boolean;
   regime: PersistenceRegime;
   promotionCandidate: boolean; // Panchina + positive regime
-  benchCandidate: boolean; // Titolare + negative regime
+  benchCandidate: boolean; // Titolare + negative regime (strictly 2 consecutive red months)
   continuationStats: ContinuationRateStats;
   triggersInWindow: number;
   triggersAllHistory: number;

@@ -1360,40 +1360,55 @@ export function calculateAkinatorFullAnalytics(
       const priorAgg = mMap.get(priorWindowMonthKey);
       const priorMonthR =
         priorAgg && priorAgg.tradeCount > 0 ? roundTo(priorAgg.netR, 2) : null;
-      const priorMonthTrades = priorAgg?.tradeCount ?? 0;
 
-      // Classify Monthly Performance Persistence Regime
+      // Cross-window monthly persistence evaluation anchored strictly to M, M-1, M-2
+      // from underlying Backtest history so badges stay 100% identical in 1M and 3M modes.
+      const m0Key = referenceMonthKey;
+      const m1Key = shiftMonthKey(referenceMonthKey, -1);
+      const m2Key = shiftMonthKey(referenceMonthKey, -2);
+      const m0Agg = mMap.get(m0Key);
+      const m1Agg = mMap.get(m1Key);
+      const m2Agg = mMap.get(m2Key);
+
+      const m0HasTrades = (m0Agg?.tradeCount ?? 0) > 0;
+      const m1HasTrades = (m1Agg?.tradeCount ?? 0) > 0;
+      const m2HasTrades = (m2Agg?.tradeCount ?? 0) > 0;
+
+      const currentMonthNetR = m0HasTrades ? roundTo(m0Agg!.netR, 2) : null;
+      const prevMonthNetR = m1HasTrades ? roundTo(m1Agg!.netR, 2) : null;
+      const m2MonthNetR = m2HasTrades ? roundTo(m2Agg!.netR, 2) : 0;
+
+      const rolling3MNetR = roundTo(
+        (currentMonthNetR ?? 0) + (prevMonthNetR ?? 0) + m2MonthNetR,
+        2,
+      );
+
+      // Count trailing consecutive calendar months ending at M with tradeCount > 0 and netR < 0
+      let consecutiveRedMonths = 0;
+      for (let offset = 0; offset < 120; offset++) {
+        const key = shiftMonthKey(m0Key, -offset);
+        const agg = mMap.get(key);
+        if (!agg || agg.tradeCount === 0 || agg.netR >= 0) break;
+        consecutiveRedMonths += 1;
+      }
+
+      // Single negative month is a physiological drawdown (1/2 months), NEVER a bench/avoid signal.
+      const isPhysiologicalDrawdown1Of2 =
+        m0HasTrades && currentMonthNetR !== null && currentMonthNetR < 0 && consecutiveRedMonths === 1;
+
       let regime: PersistenceRegime = 'neutral';
-      if (tradeCount > 0) {
-        if (timeframe === '1M') {
-          const currR = monthlyBreakdown[0]?.netR ?? 0;
-          const prevR = priorMonthR;
-          if (currR > 0 && ((prevR !== null && prevR > 0) || (priorMonthTrades === 0 && tradeCount >= 2))) {
-            regime = 'positive';
-          } else if (currR < 0 && ((prevR !== null && prevR < 0) || (priorMonthTrades === 0 && tradeCount >= 2))) {
-            regime = 'negative';
-          }
-        } else {
-          // 3M mode: evaluate Oct -> Nov -> Dec follow-through
-          const posMonths = monthlyBreakdown.filter((b) => b.tradeCount > 0 && b.netR > 0).length;
-          const negMonths = monthlyBreakdown.filter((b) => b.tradeCount > 0 && b.netR < 0).length;
-          const prevR = monthlyBreakdown[monthlyBreakdown.length - 2]?.netR ?? 0;
-          const lastR = monthlyBreakdown[monthlyBreakdown.length - 1]?.netR ?? 0;
-          const prevHasTrades = (monthlyBreakdown[monthlyBreakdown.length - 2]?.tradeCount ?? 0) > 0;
-          const lastHasTrades = (monthlyBreakdown[monthlyBreakdown.length - 1]?.tradeCount ?? 0) > 0;
-
-          if (
-            windowNetR > 0 &&
-            ((posMonths >= 2 && lastR >= 0) || (prevHasTrades && lastHasTrades && prevR > 0 && lastR > 0))
-          ) {
-            regime = 'positive';
-          } else if (
-            windowNetR < 0 &&
-            ((negMonths >= 2 && lastR <= 0) || (prevHasTrades && lastHasTrades && prevR < 0 && lastR < 0))
-          ) {
-            regime = 'negative';
-          }
-        }
+      if (consecutiveRedMonths >= 2) {
+        // Strictly require 2 consecutive negative calendar months (M-1 < 0 AND M < 0)
+        regime = 'negative';
+      } else if (
+        m0HasTrades &&
+        currentMonthNetR !== null &&
+        currentMonthNetR > 0 &&
+        ((m1HasTrades && prevMonthNetR !== null && prevMonthNetR > 0) || rolling3MNetR > 0)
+      ) {
+        regime = 'positive';
+      } else {
+        regime = 'neutral';
       }
 
       return {
@@ -1407,6 +1422,11 @@ export function calculateAkinatorFullAnalytics(
         monthlyBreakdown,
         priorMonthR,
         priorMonthKey: priorWindowMonthKey,
+        currentMonthNetR,
+        prevMonthNetR,
+        rolling3MNetR,
+        consecutiveRedMonths,
+        isPhysiologicalDrawdown1Of2,
         regime,
         promotionCandidate: !isTitolare && regime === 'positive',
         benchCandidate: isTitolare && regime === 'negative',
@@ -2467,6 +2487,121 @@ export function evaluateLiveOutperformanceMap(
   }
 
   return result;
+}
+
+export interface BacktestWindowKpiSummary {
+  tradeCount: number;
+  executedCount: number;
+  unfilledCount: number;
+  winCount: number;
+  lossCount: number;
+  grossProfitR: number;
+  grossLossAbsR: number;
+  totalNetR: number;
+  avgWinR: number | null;
+  avgLossAbsR: number | null;
+  avgRR: number | null;
+  avgRRInfinite: boolean;
+  monFriTradeCount: number;
+  activeWeeksCount: number;
+  avgTradesPerWeek: number | null;
+  profitFactor: number | null;
+  profitFactorInfinite: boolean;
+  expectancyR: number | null;
+  expectancyExclUnfilledR: number | null;
+}
+
+/**
+ * Computes the 4 core Backtest-only KPI metrics for the primary summary bar
+ * directly above Akinator (strictly excluding Live / Journal Reale entries):
+ * 1) Avg Risk-Reward (Avg Win R / |Avg Loss R|)
+ * 2) Avg Trades per Week (strict Monday–Friday calendar weeks)
+ * 3) Profit Factor (Gross Profit R / |Gross Loss R|)
+ * 4) Expectancy in R (Total Net R / Total Trades)
+ */
+export function calculateBacktestWindowKpis(
+  trades: TradeRecord[],
+): BacktestWindowKpiSummary {
+  const pureBacktest = trades.filter((tr) => tr.category === 'backtest');
+  let grossProfitR = 0;
+  let grossLossAbsR = 0;
+  let totalNetR = 0;
+  let winCount = 0;
+  let lossCount = 0;
+  let unfilledCount = 0;
+  let monFriTradeCount = 0;
+  const activeWeekKeys = new Set<string>();
+
+  pureBacktest.forEach((tr) => {
+    const r = Number.isFinite(tr.netR) ? tr.netR : 0;
+    totalNetR += r;
+    if (r > 0) {
+      grossProfitR += r;
+      winCount += 1;
+    } else if (r < 0) {
+      grossLossAbsR += Math.abs(r);
+      lossCount += 1;
+    }
+    if (tr.outcome === 'UNFILLED') {
+      unfilledCount += 1;
+    }
+
+    if (/^\d{4}-\d{2}-\d{2}$/.test(tr.date)) {
+      const dt = parseIsoDateUtc(tr.date);
+      if (dt) {
+        const dayOffset = (dt.getUTCDay() + 6) % 7;
+        if (dayOffset <= 4) {
+          const bounds = getCalendarWeekBounds(tr.date);
+          if (bounds) {
+            activeWeekKeys.add(bounds.weekStart);
+            monFriTradeCount += 1;
+          }
+        }
+      }
+    }
+  });
+
+  const tradeCount = pureBacktest.length;
+  const executedCount = tradeCount - unfilledCount;
+  const avgWinRaw = winCount > 0 ? grossProfitR / winCount : 0;
+  const avgLossRaw = lossCount > 0 ? grossLossAbsR / lossCount : 0;
+
+  const avgRRInfinite = winCount > 0 && lossCount === 0;
+  const avgRR =
+    winCount > 0 && lossCount > 0 && avgLossRaw > 0
+      ? roundTo(avgWinRaw / avgLossRaw, 2)
+      : null;
+
+  const profitFactorInfinite = grossProfitR > 0 && grossLossAbsR === 0;
+  const profitFactor =
+    grossLossAbsR > 0 ? roundTo(grossProfitR / grossLossAbsR, 2) : null;
+
+  const activeWeeksCount = activeWeekKeys.size;
+  const avgTradesPerWeek =
+    activeWeeksCount > 0 ? roundTo(monFriTradeCount / activeWeeksCount, 1) : null;
+
+  return {
+    tradeCount,
+    executedCount,
+    unfilledCount,
+    winCount,
+    lossCount,
+    grossProfitR: roundTo(grossProfitR, 2),
+    grossLossAbsR: roundTo(grossLossAbsR, 2),
+    totalNetR: roundTo(totalNetR, 2),
+    avgWinR: winCount > 0 ? roundTo(avgWinRaw, 2) : null,
+    avgLossAbsR: lossCount > 0 ? roundTo(avgLossRaw, 2) : null,
+    avgRR,
+    avgRRInfinite,
+    monFriTradeCount,
+    activeWeeksCount,
+    avgTradesPerWeek,
+    profitFactor,
+    profitFactorInfinite,
+    expectancyR: tradeCount > 0 ? roundTo(totalNetR / tradeCount, 2) : null,
+    expectancyExclUnfilledR:
+      executedCount > 0 ? roundTo(totalNetR / executedCount, 2) : null,
+  };
 }
 
 

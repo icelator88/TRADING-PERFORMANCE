@@ -3589,6 +3589,7 @@ export function App() {
             <AkinatorCard
               backtestTrades={akinatorBacktestTrades}
               titolariAssetSet={activePortfolioAssetSet}
+              assetFilter={assetFilter}
               lang={lang}
               t={t}
               onTogglePortfolioAsset={(asset) =>
