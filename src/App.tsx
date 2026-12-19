@@ -67,7 +67,6 @@ import {
   TRADING_ACCOUNTS,
 } from './types/trading';
 import {
-  calculateAkinatorBacktestScan,
   calculateLastWeeksAndLastKey,
   calculateMissedStats,
   calculatePerformanceStats,
@@ -1050,6 +1049,8 @@ export function App() {
     dashboardPortfolioLive,
   ]);
 
+  // AKINATOR & PROP KEY METHOD: strictly Backtest-only across ALL assets (Titolari + Panchina).
+  // Never restrict Akinator to active assets (Titolari); honor strategy/setup filter only.
   const akinatorBacktestTrades = useMemo(() => {
     return backtestTrades.filter((tr) => {
       if (tr.category !== 'backtest') return false;
@@ -1058,18 +1059,9 @@ export function App() {
         const s = (tr.setup || tr.strategy || '').trim().toLowerCase();
         if (s !== targetLower) return false;
       }
-      const assetKey = tr.asset.trim().toUpperCase();
-      if (portfolioFilterMode !== 'all' && !activePortfolioAssetSet.has(assetKey)) {
-        return false;
-      }
       return true;
     });
-  }, [backtestTrades, selectedSetup, portfolioFilterMode, activePortfolioAssetSet]);
-
-  const dashboardAkinatorScan = useMemo(
-    () => calculateAkinatorBacktestScan(akinatorBacktestTrades),
-    [akinatorBacktestTrades],
-  );
+  }, [backtestTrades, selectedSetup]);
 
   const activePortfolioLiveTradesForLastWeeks = useMemo(() => {
     return accountScopedLiveTrades.filter((tr) => {
@@ -3593,8 +3585,16 @@ export function App() {
               </section>
             ) : null}
 
-            {/* Prominent Dedicated Akinator Backtest-Only KPI Card at Very Top */}
-            <AkinatorCard scan={dashboardAkinatorScan} t={t} />
+            {/* Prominent Dedicated Akinator Backtest-Only Module (All Assets: Titolari + Panchina) */}
+            <AkinatorCard
+              backtestTrades={akinatorBacktestTrades}
+              titolariAssetSet={activePortfolioAssetSet}
+              lang={lang}
+              t={t}
+              onTogglePortfolioAsset={(asset) =>
+                handleTogglePortfolioAsset(asset, backtestPortfolioAssets)
+              }
+            />
 
             {/* LAST WEEKS & LAST KEY */}
             <LastWeeksLastKeySection

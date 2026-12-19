@@ -1,13 +1,23 @@
 import {
+  type AkinatorAssetRankingRow,
+  type AkinatorFullAnalytics,
+  type AkinatorRegimeFollowThroughSummary,
   type AkinatorScanResult,
   type AkinatorStreak,
+  type AkinatorTimeframe,
+  type AssetMonthBucket,
+  type AssetPropKeyTrigger,
   type AssetSetupStat,
   type BiasType,
+  type ContinuationRateStats,
+  type Language,
   MISSED_REASONS,
   type MissedStats,
   type OutcomeType,
   type PerformanceStats,
   type PeriodRPoint,
+  type PersistenceRegime,
+  type PropKeyFollowThroughWeek,
   type TradeRecord,
   type WeekdayBreakdownItem,
   type WeekdayInsightsResult,
@@ -704,8 +714,8 @@ export function getWeekMondayIso(isoDate: string): string | null {
 /**
  * AKINATOR — FULL SCAN BACKTEST:
  * - Reads ONLY Backtest trades (ignores Live Journaling and Missed Trades).
- * - Groups trades by calendar week (Monday to Sunday).
- * - Qualifying Drawdown Week: EVERY traded asset in the Backtest closed that week with net R <= -3.0 R.
+ * - Groups trades strictly by Monday–Friday calendar weeks.
+ * - Qualifying Drawdown Week: EVERY traded asset in the Backtest closed that week with net R < -3.0 R.
  * - Scans the entire history with no upper limit to detect ALL consecutive qualifying week streaks (2, 3, 4, 5+ weeks).
  */
 export function calculateAkinatorBacktestScan(backtestTrades: TradeRecord[]): AkinatorScanResult {
@@ -739,14 +749,20 @@ export function calculateAkinatorBacktestScan(backtestTrades: TradeRecord[]): Ak
   const weekBuckets = new Map<string, Bucket>();
 
   pureBacktest.forEach((trade) => {
+    const dt = parseIsoDateUtc(trade.date);
+    if (!dt) return;
+    const dayOffset = (dt.getUTCDay() + 6) % 7;
+    if (dayOffset > 4) return; // Mon–Fri strictly
+
     const bounds = getCalendarWeekBounds(trade.date);
     if (!bounds) return;
+    const fridayEnd = addDaysToIsoDate(bounds.weekStart, 4);
 
     let bucket = weekBuckets.get(bounds.weekStart);
     if (!bucket) {
       bucket = {
         weekStart: bounds.weekStart,
-        weekEnd: bounds.weekEnd,
+        weekEnd: fridayEnd,
         mondayMs: bounds.mondayMs,
         assetNetR: {},
         totalWeekR: 0,
@@ -774,7 +790,7 @@ export function calculateAkinatorBacktestScan(backtestTrades: TradeRecord[]): Ak
     trackedAssets.forEach((asset, i) => {
       const val = roundTo(b.assetNetR[asset] ?? 0, 2);
       fullAssetMap[asset] = val;
-      if (val > -3.0) {
+      if (!(val < -3.0)) {
         allAssetsBelow = false;
       }
       if (i === 0 || val < worstAssetR) {
@@ -884,6 +900,597 @@ export function calculateAkinatorBacktestScan(backtestTrades: TradeRecord[]): Ak
   };
 }
 
+// ------------------------- Monthly Persistence, Ranking & Prop Key Follow-Through -------------------------
+
+function shiftMonthKey(monthKey: string, deltaMonths: number): string {
+  const m = /^(\d{4})-(\d{2})$/.exec(monthKey);
+  if (!m) return monthKey;
+  const year = Number(m[1]);
+  const monthIdx = Number(m[2]) - 1;
+  const dt = new Date(Date.UTC(year, monthIdx + deltaMonths, 1));
+  return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}`;
+}
+
+export function formatMonthShortLabel(monthKey: string, lang: Language): string {
+  const m = /^(\d{4})-(\d{2})$/.exec(monthKey);
+  if (!m) return monthKey;
+  const idx = Number(m[2]) - 1;
+  const yy = m[1].slice(2);
+  const monthsIt = ['Gen', 'Feb', 'Mar', 'Apr', 'Mag', 'Giu', 'Lug', 'Ago', 'Set', 'Ott', 'Nov', 'Dic'];
+  const monthsEn = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const monthsEs = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];
+  const names = lang === 'en' ? monthsEn : lang === 'es' ? monthsEs : monthsIt;
+  return `${names[idx] ?? m[2]} ${yy}`;
+}
+
+interface InternalMonthAgg {
+  netR: number;
+  tradeCount: number;
+  executedCount: number;
+  wins: number;
+}
+
+function computeContinuationStats(
+  monthMap: Map<string, InternalMonthAgg>,
+): ContinuationRateStats {
+  const keys = Array.from(monthMap.keys())
+    .filter((k) => (monthMap.get(k)?.tradeCount ?? 0) > 0)
+    .sort();
+
+  let positiveOpportunities = 0;
+  let positiveContinuations = 0;
+  let negativeOpportunities = 0;
+  let negativeContinuations = 0;
+
+  keys.forEach((key) => {
+    const curr = monthMap.get(key);
+    const nextKey = shiftMonthKey(key, 1);
+    const next = monthMap.get(nextKey);
+    if (!curr || !next || curr.tradeCount === 0 || next.tradeCount === 0) return;
+
+    const currR = roundTo(curr.netR, 2);
+    const nextR = roundTo(next.netR, 2);
+
+    if (currR > 0) {
+      positiveOpportunities += 1;
+      if (nextR > 0) positiveContinuations += 1;
+    } else if (currR < 0) {
+      negativeOpportunities += 1;
+      if (nextR < 0) negativeContinuations += 1;
+    }
+  });
+
+  return {
+    positiveOpportunities,
+    positiveContinuations,
+    positiveRatePct:
+      positiveOpportunities > 0
+        ? roundTo((positiveContinuations / positiveOpportunities) * 100, 1)
+        : null,
+    negativeOpportunities,
+    negativeContinuations,
+    negativeRatePct:
+      negativeOpportunities > 0
+        ? roundTo((negativeContinuations / negativeOpportunities) * 100, 1)
+        : null,
+  };
+}
+
+function computeRegimeAtTrigger(
+  monthMap: Map<string, InternalMonthAgg>,
+  triggerMonthKey: string,
+): { regime: PersistenceRegime; priorMonthR: number | null } {
+  const prev1Key = shiftMonthKey(triggerMonthKey, -1);
+  const prev2Key = shiftMonthKey(triggerMonthKey, -2);
+  const prev1 = monthMap.get(prev1Key);
+  const prev2 = monthMap.get(prev2Key);
+
+  if (!prev1 || prev1.tradeCount === 0) {
+    return { regime: 'neutral', priorMonthR: null };
+  }
+  const p1R = roundTo(prev1.netR, 2);
+  const hasP2 = Boolean(prev2 && prev2.tradeCount > 0);
+  const p2R = hasP2 && prev2 ? roundTo(prev2.netR, 2) : null;
+
+  if (p1R > 0 && (p2R === null || p2R >= 0)) {
+    return { regime: 'positive', priorMonthR: p1R };
+  }
+  if (p1R < 0 && (p2R === null || p2R <= 0)) {
+    return { regime: 'negative', priorMonthR: p1R };
+  }
+  return { regime: 'neutral', priorMonthR: p1R };
+}
+
+function summarizeFollowThrough(
+  triggers: AssetPropKeyTrigger[],
+): AkinatorRegimeFollowThroughSummary {
+  const observed = triggers.filter((t) => t.followThroughWeeksObserved > 0);
+  const week1Vals = observed
+    .map((t) => t.followThroughWeeks[0]?.netR)
+    .filter((v): v is number => v !== null && v !== undefined && Number.isFinite(v));
+
+  const avgWeek1R =
+    week1Vals.length > 0
+      ? roundTo(week1Vals.reduce((s, v) => s + v, 0) / week1Vals.length, 2)
+      : null;
+
+  const avgTotal4WR =
+    observed.length > 0
+      ? roundTo(
+          observed.reduce((s, t) => s + t.followThroughTotalR, 0) / observed.length,
+          2,
+        )
+      : null;
+
+  const posCount = observed.filter((t) => t.followThroughTotalR > 0).length;
+  const positiveFollowThroughPct =
+    observed.length > 0 ? roundTo((posCount / observed.length) * 100, 1) : null;
+
+  return {
+    triggerCount: triggers.length,
+    observedTriggerCount: observed.length,
+    avgWeek1R,
+    avgTotal4WR,
+    positiveFollowThroughPct,
+  };
+}
+
+function computeAssetMaxDrawdownR(trades: TradeRecord[]): number {
+  const ordered = sortTradesChronologically(trades);
+  let cumR = 0;
+  let peakR = 0;
+  let maxDd = 0;
+  ordered.forEach((tr) => {
+    const r = Number.isFinite(tr.netR) ? tr.netR : 0;
+    cumR += r;
+    if (cumR > peakR) peakR = cumR;
+    const dd = peakR - cumR;
+    if (dd > maxDd) maxDd = dd;
+  });
+  return roundTo(maxDd, 2);
+}
+
+/**
+ * Full Backtest-Only Akinator Analytics Engine:
+ * - Strictly excludes all Live / Journal Reale and Missed trades.
+ * - Scans ALL Backtest assets (both Titolari and Panchina).
+ * - Supports dynamic rolling 1M and 3M windows anchored to referenceDateIso (defaults to todayIsoDate()).
+ * - Computes monthly performance persistence, empirical continuation rates, opportunity/avoid flags,
+ *   best-to-worst asset ranking, and strict Mon–Fri 2-week < -3R Prop Key Method triggers + W+1..W+4 follow-through.
+ */
+export function calculateAkinatorFullAnalytics(
+  backtestTrades: TradeRecord[],
+  titolariAssetSet: Set<string>,
+  timeframe: AkinatorTimeframe,
+  lang: Language = 'it',
+  referenceDateIso: string = todayIsoDate(),
+): AkinatorFullAnalytics {
+  const pureBacktest = backtestTrades.filter((tr) => tr.category === 'backtest');
+  const referenceMonthKey = /^\d{4}-\d{2}-\d{2}$/.test(referenceDateIso)
+    ? referenceDateIso.slice(0, 7)
+    : todayIsoDate().slice(0, 7);
+
+  const windowMonthKeys =
+    timeframe === '1M'
+      ? [referenceMonthKey]
+      : [
+          shiftMonthKey(referenceMonthKey, -2),
+          shiftMonthKey(referenceMonthKey, -1),
+          referenceMonthKey,
+        ];
+  const windowMonthSet = new Set(windowMonthKeys);
+  const windowMonthLabels = windowMonthKeys.map((mk) =>
+    formatMonthShortLabel(mk, lang),
+  );
+  const priorWindowMonthKey = shiftMonthKey(windowMonthKeys[0], -1);
+
+  const allBacktestAssets = Array.from(
+    new Set(
+      pureBacktest.map((tr) => tr.asset.trim().toUpperCase()).filter(Boolean),
+    ),
+  ).sort();
+
+  const portfolioScan = calculateAkinatorBacktestScan(pureBacktest);
+
+  if (pureBacktest.length === 0 || allBacktestAssets.length === 0) {
+    const emptySummary = summarizeFollowThrough([]);
+    return {
+      timeframe,
+      referenceDate: referenceDateIso,
+      referenceMonthKey,
+      windowMonthKeys,
+      windowMonthLabels,
+      allBacktestAssets: [],
+      titolariCount: 0,
+      panchinaCount: 0,
+      rankings: [],
+      positiveCount: 0,
+      negativeCount: 0,
+      neutralCount: 0,
+      promotionCandidates: [],
+      benchCandidates: [],
+      globalContinuationStats: {
+        positiveOpportunities: 0,
+        positiveContinuations: 0,
+        positiveRatePct: null,
+        negativeOpportunities: 0,
+        negativeContinuations: 0,
+        negativeRatePct: null,
+      },
+      triggersInWindow: [],
+      triggersAllHistory: [],
+      followThroughByRegime: {
+        positive: emptySummary,
+        negative: emptySummary,
+        neutral: emptySummary,
+        all: emptySummary,
+      },
+      portfolioScan,
+    };
+  }
+
+  // Group trades by asset
+  const tradesByAsset = new Map<string, TradeRecord[]>();
+  const monthMapByAsset = new Map<string, Map<string, InternalMonthAgg>>();
+  const weekMapByAsset = new Map<
+    string,
+    Map<string, { weekStart: string; weekEnd: string; mondayMs: number; netR: number; tradeCount: number }>
+  >();
+
+  let maxRecordedMondayMs = -Infinity;
+
+  pureBacktest.forEach((tr) => {
+    const asset = tr.asset.trim().toUpperCase();
+    if (!asset) return;
+    const r = Number.isFinite(tr.netR) ? tr.netR : 0;
+
+    let list = tradesByAsset.get(asset);
+    if (!list) {
+      list = [];
+      tradesByAsset.set(asset, list);
+    }
+    list.push(tr);
+
+    if (/^\d{4}-\d{2}-\d{2}$/.test(tr.date)) {
+      const mKey = tr.date.slice(0, 7);
+      let mMap = monthMapByAsset.get(asset);
+      if (!mMap) {
+        mMap = new Map();
+        monthMapByAsset.set(asset, mMap);
+      }
+      const prevM = mMap.get(mKey) ?? {
+        netR: 0,
+        tradeCount: 0,
+        executedCount: 0,
+        wins: 0,
+      };
+      const isExecuted = tr.outcome !== 'UNFILLED';
+      const isWin =
+        tr.outcome === 'TP' || (tr.outcome === 'PARZIALE' && r > 0);
+      mMap.set(mKey, {
+        netR: prevM.netR + r,
+        tradeCount: prevM.tradeCount + 1,
+        executedCount: prevM.executedCount + (isExecuted ? 1 : 0),
+        wins: prevM.wins + (isWin ? 1 : 0),
+      });
+
+      // Strict Mon–Fri week grouping for Prop Key Method triggers
+      const dt = parseIsoDateUtc(tr.date);
+      if (dt) {
+        const dayOffset = (dt.getUTCDay() + 6) % 7;
+        if (dayOffset <= 4) {
+          const bounds = getCalendarWeekBounds(tr.date);
+          if (bounds) {
+            if (bounds.mondayMs > maxRecordedMondayMs) {
+              maxRecordedMondayMs = bounds.mondayMs;
+            }
+            let wMap = weekMapByAsset.get(asset);
+            if (!wMap) {
+              wMap = new Map();
+              weekMapByAsset.set(asset, wMap);
+            }
+            const prevW = wMap.get(bounds.weekStart) ?? {
+              weekStart: bounds.weekStart,
+              weekEnd: addDaysToIsoDate(bounds.weekStart, 4),
+              mondayMs: bounds.mondayMs,
+              netR: 0,
+              tradeCount: 0,
+            };
+            wMap.set(bounds.weekStart, {
+              ...prevW,
+              netR: prevW.netR + r,
+              tradeCount: prevW.tradeCount + 1,
+            });
+          }
+        }
+      }
+    }
+  });
+
+  // Compute all per-asset Prop Key triggers (2 consecutive Mon–Fri weeks each strictly < -3.0 R)
+  const triggersAllHistory: AssetPropKeyTrigger[] = [];
+  const triggerCountAllByAsset = new Map<string, number>();
+  const triggerCountWindowByAsset = new Map<string, number>();
+
+  allBacktestAssets.forEach((asset) => {
+    const isTitolare = titolariAssetSet.has(asset);
+    const wMap = weekMapByAsset.get(asset);
+    const mMap = monthMapByAsset.get(asset) ?? new Map<string, InternalMonthAgg>();
+    if (!wMap || wMap.size === 0) return;
+
+    const sortedWeeks = Array.from(wMap.values())
+      .map((w) => ({ ...w, netR: roundTo(w.netR, 2) }))
+      .sort((a, b) => a.mondayMs - b.mondayMs);
+
+    for (let i = 1; i < sortedWeeks.length; i++) {
+      const prev = sortedWeeks[i - 1];
+      const curr = sortedWeeks[i];
+      const diffDays = Math.round((curr.mondayMs - prev.mondayMs) / 86400000);
+      if (diffDays === 7 && prev.netR < -3.0 && curr.netR < -3.0) {
+        const triggerMonthKey = curr.weekStart.slice(0, 7);
+        const { regime, priorMonthR } = computeRegimeAtTrigger(mMap, triggerMonthKey);
+
+        const followThroughWeeks: PropKeyFollowThroughWeek[] = [];
+        let followThroughTotalR = 0;
+        let followThroughWeeksObserved = 0;
+
+        for (let offset = 1; offset <= 4; offset++) {
+          const fStart = addDaysToIsoDate(curr.weekStart, offset * 7);
+          const fEnd = addDaysToIsoDate(fStart, 4);
+          const fMs = parseIsoDateUtc(fStart)?.getTime() ?? Infinity;
+          if (fMs <= maxRecordedMondayMs) {
+            const fBucket = wMap.get(fStart);
+            const fNetR = fBucket ? roundTo(fBucket.netR, 2) : 0;
+            followThroughWeeks.push({
+              offset,
+              weekStart: fStart,
+              weekEnd: fEnd,
+              netR: fNetR,
+              tradeCount: fBucket?.tradeCount ?? 0,
+            });
+            followThroughTotalR += fNetR;
+            followThroughWeeksObserved += 1;
+          } else {
+            followThroughWeeks.push({
+              offset,
+              weekStart: fStart,
+              weekEnd: fEnd,
+              netR: null,
+              tradeCount: 0,
+            });
+          }
+        }
+
+        const trigger: AssetPropKeyTrigger = {
+          id: `pk_${asset}_${prev.weekStart}_${curr.weekStart}`,
+          asset,
+          isTitolare,
+          week1Start: prev.weekStart,
+          week1End: prev.weekEnd,
+          week1NetR: prev.netR,
+          week2Start: curr.weekStart,
+          week2End: curr.weekEnd,
+          week2NetR: curr.netR,
+          combinedTriggerR: roundTo(prev.netR + curr.netR, 2),
+          monthKeyAtTrigger: triggerMonthKey,
+          regimeAtTrigger: regime,
+          priorMonthRAtTrigger: priorMonthR,
+          followThroughWeeks,
+          followThroughTotalR: roundTo(followThroughTotalR, 2),
+          followThroughWeeksObserved,
+        };
+        triggersAllHistory.push(trigger);
+        triggerCountAllByAsset.set(
+          asset,
+          (triggerCountAllByAsset.get(asset) ?? 0) + 1,
+        );
+        if (windowMonthSet.has(triggerMonthKey) || windowMonthSet.has(curr.weekEnd.slice(0, 7))) {
+          triggerCountWindowByAsset.set(
+            asset,
+            (triggerCountWindowByAsset.get(asset) ?? 0) + 1,
+          );
+        }
+      }
+    }
+  });
+
+  triggersAllHistory.sort((a, b) => b.week2Start.localeCompare(a.week2Start));
+  const triggersInWindow = triggersAllHistory.filter(
+    (tr) =>
+      windowMonthSet.has(tr.monthKeyAtTrigger) ||
+      windowMonthSet.has(tr.week2End.slice(0, 7)),
+  );
+
+  // Build global continuation stats across all assets
+  let globalPosOpp = 0;
+  let globalPosCont = 0;
+  let globalNegOpp = 0;
+  let globalNegCont = 0;
+
+  // Build per-asset ranking rows
+  const unsortedRows: Omit<AkinatorAssetRankingRow, 'rank'>[] = allBacktestAssets.map(
+    (asset) => {
+      const isTitolare = titolariAssetSet.has(asset);
+      const assetTrades = tradesByAsset.get(asset) ?? [];
+      const mMap = monthMapByAsset.get(asset) ?? new Map<string, InternalMonthAgg>();
+      const continuationStats = computeContinuationStats(mMap);
+
+      globalPosOpp += continuationStats.positiveOpportunities;
+      globalPosCont += continuationStats.positiveContinuations;
+      globalNegOpp += continuationStats.negativeOpportunities;
+      globalNegCont += continuationStats.negativeContinuations;
+
+      const allHistoryNetR = roundTo(
+        assetTrades.reduce((s, tr) => s + (Number.isFinite(tr.netR) ? tr.netR : 0), 0),
+        2,
+      );
+
+      const monthlyBreakdown: AssetMonthBucket[] = windowMonthKeys.map((mk) => {
+        const agg = mMap.get(mk);
+        const netR = roundTo(agg?.netR ?? 0, 2);
+        const tradeCount = agg?.tradeCount ?? 0;
+        const executedCount = agg?.executedCount ?? 0;
+        const wins = agg?.wins ?? 0;
+        return {
+          monthKey: mk,
+          label: formatMonthShortLabel(mk, lang),
+          netR,
+          tradeCount,
+          executedCount,
+          wins,
+          winRatePct: executedCount > 0 ? roundTo((wins / executedCount) * 100, 1) : 0,
+        };
+      });
+
+      const windowTrades = assetTrades.filter(
+        (tr) => /^\d{4}-\d{2}-\d{2}$/.test(tr.date) && windowMonthSet.has(tr.date.slice(0, 7)),
+      );
+      const windowNetR = roundTo(
+        monthlyBreakdown.reduce((s, b) => s + b.netR, 0),
+        2,
+      );
+      const tradeCount = windowTrades.length;
+      const executedCount = windowTrades.filter((t) => t.outcome !== 'UNFILLED').length;
+      const wins = windowTrades.filter(
+        (t) => t.outcome === 'TP' || (t.outcome === 'PARZIALE' && t.netR > 0),
+      ).length;
+      const winRatePct = executedCount > 0 ? roundTo((wins / executedCount) * 100, 1) : 0;
+      const maxDrawdownR = computeAssetMaxDrawdownR(windowTrades);
+
+      const priorAgg = mMap.get(priorWindowMonthKey);
+      const priorMonthR =
+        priorAgg && priorAgg.tradeCount > 0 ? roundTo(priorAgg.netR, 2) : null;
+      const priorMonthTrades = priorAgg?.tradeCount ?? 0;
+
+      // Classify Monthly Performance Persistence Regime
+      let regime: PersistenceRegime = 'neutral';
+      if (tradeCount > 0) {
+        if (timeframe === '1M') {
+          const currR = monthlyBreakdown[0]?.netR ?? 0;
+          const prevR = priorMonthR;
+          if (currR > 0 && ((prevR !== null && prevR > 0) || (priorMonthTrades === 0 && tradeCount >= 2))) {
+            regime = 'positive';
+          } else if (currR < 0 && ((prevR !== null && prevR < 0) || (priorMonthTrades === 0 && tradeCount >= 2))) {
+            regime = 'negative';
+          }
+        } else {
+          // 3M mode: evaluate Oct -> Nov -> Dec follow-through
+          const posMonths = monthlyBreakdown.filter((b) => b.tradeCount > 0 && b.netR > 0).length;
+          const negMonths = monthlyBreakdown.filter((b) => b.tradeCount > 0 && b.netR < 0).length;
+          const prevR = monthlyBreakdown[monthlyBreakdown.length - 2]?.netR ?? 0;
+          const lastR = monthlyBreakdown[monthlyBreakdown.length - 1]?.netR ?? 0;
+          const prevHasTrades = (monthlyBreakdown[monthlyBreakdown.length - 2]?.tradeCount ?? 0) > 0;
+          const lastHasTrades = (monthlyBreakdown[monthlyBreakdown.length - 1]?.tradeCount ?? 0) > 0;
+
+          if (
+            windowNetR > 0 &&
+            ((posMonths >= 2 && lastR >= 0) || (prevHasTrades && lastHasTrades && prevR > 0 && lastR > 0))
+          ) {
+            regime = 'positive';
+          } else if (
+            windowNetR < 0 &&
+            ((negMonths >= 2 && lastR <= 0) || (prevHasTrades && lastHasTrades && prevR < 0 && lastR < 0))
+          ) {
+            regime = 'negative';
+          }
+        }
+      }
+
+      return {
+        asset,
+        isTitolare,
+        windowNetR,
+        tradeCount,
+        executedCount,
+        winRatePct,
+        maxDrawdownR,
+        monthlyBreakdown,
+        priorMonthR,
+        priorMonthKey: priorWindowMonthKey,
+        regime,
+        promotionCandidate: !isTitolare && regime === 'positive',
+        benchCandidate: isTitolare && regime === 'negative',
+        continuationStats,
+        triggersInWindow: triggerCountWindowByAsset.get(asset) ?? 0,
+        triggersAllHistory: triggerCountAllByAsset.get(asset) ?? 0,
+        allHistoryNetR,
+      };
+    },
+  );
+
+  // Rank best to worst within the selected 1M / 3M window
+  unsortedRows.sort((a, b) => {
+    if (b.windowNetR !== a.windowNetR) return b.windowNetR - a.windowNetR;
+    if (b.winRatePct !== a.winRatePct) return b.winRatePct - a.winRatePct;
+    if (b.tradeCount !== a.tradeCount) return b.tradeCount - a.tradeCount;
+    return a.asset.localeCompare(b.asset);
+  });
+
+  const rankings: AkinatorAssetRankingRow[] = unsortedRows.map((row, idx) => ({
+    ...row,
+    rank: idx + 1,
+  }));
+
+  const positiveCount = rankings.filter((r) => r.regime === 'positive').length;
+  const negativeCount = rankings.filter((r) => r.regime === 'negative').length;
+  const neutralCount = rankings.filter((r) => r.regime === 'neutral').length;
+  const promotionCandidates = rankings
+    .filter((r) => r.promotionCandidate)
+    .map((r) => r.asset);
+  const benchCandidates = rankings
+    .filter((r) => r.benchCandidate)
+    .map((r) => r.asset);
+
+  const globalContinuationStats: ContinuationRateStats = {
+    positiveOpportunities: globalPosOpp,
+    positiveContinuations: globalPosCont,
+    positiveRatePct:
+      globalPosOpp > 0 ? roundTo((globalPosCont / globalPosOpp) * 100, 1) : null,
+    negativeOpportunities: globalNegOpp,
+    negativeContinuations: globalNegCont,
+    negativeRatePct:
+      globalNegOpp > 0 ? roundTo((globalNegCont / globalNegOpp) * 100, 1) : null,
+  };
+
+  const followThroughByRegime = {
+    positive: summarizeFollowThrough(
+      triggersAllHistory.filter((t) => t.regimeAtTrigger === 'positive'),
+    ),
+    negative: summarizeFollowThrough(
+      triggersAllHistory.filter((t) => t.regimeAtTrigger === 'negative'),
+    ),
+    neutral: summarizeFollowThrough(
+      triggersAllHistory.filter((t) => t.regimeAtTrigger === 'neutral'),
+    ),
+    all: summarizeFollowThrough(triggersAllHistory),
+  };
+
+  const titolariCount = rankings.filter((r) => r.isTitolare).length;
+  const panchinaCount = rankings.length - titolariCount;
+
+  return {
+    timeframe,
+    referenceDate: referenceDateIso,
+    referenceMonthKey,
+    windowMonthKeys,
+    windowMonthLabels,
+    allBacktestAssets,
+    titolariCount,
+    panchinaCount,
+    rankings,
+    positiveCount,
+    negativeCount,
+    neutralCount,
+    promotionCandidates,
+    benchCandidates,
+    globalContinuationStats,
+    triggersInWindow,
+    triggersAllHistory,
+    followThroughByRegime,
+    portfolioScan,
+  };
+}
+
 export interface WeekNetRSummary {
   weekStart: string;
   weekEnd: string;
@@ -909,12 +1516,25 @@ export interface PropKeyStreakInfo {
   week2End: string;
   totalR: number;
   weeksAgo: number;
+  followThroughR: number | null;
+  followThroughWeeksObserved: number;
 }
 
 export interface PropKeyMethodResult {
   status: 'ACTIVE' | 'WAITING';
   latestTwoWeekStreak: PropKeyStreakInfo | null;
   btTrackedAssetsCount: number;
+  perAssetTriggerCount: number;
+  latestAssetTrigger: {
+    asset: string;
+    week1Start: string;
+    week2Start: string;
+    week2End: string;
+    combinedR: number;
+    followThroughR: number | null;
+    regimeAtTrigger: PersistenceRegime;
+  } | null;
+  avgFollowThrough4WR: number | null;
 }
 
 export interface LastWeeksLastKeyResult {
@@ -1021,6 +1641,7 @@ function computePropKeyMethod(
       trades: TradeRecord[];
     }
   >,
+  pureBacktest: TradeRecord[],
   trackedAssets: string[],
   w1Start: string | null,
   w2Start: string | null,
@@ -1030,20 +1651,25 @@ function computePropKeyMethod(
       status: 'WAITING',
       latestTwoWeekStreak: null,
       btTrackedAssetsCount: trackedAssets.length,
+      perAssetTriggerCount: 0,
+      latestAssetTrigger: null,
+      avgFollowThrough4WR: null,
     };
   }
 
   const sortedAsc = Array.from(btWeekMap.values()).sort(
     (a, b) => a.mondayMs - b.mondayMs,
   );
+  const maxMondayMs = sortedAsc[sortedAsc.length - 1].mondayMs;
 
+  // Strict < -3.0 R threshold across ALL Backtest assets
   const qualifyingWeeks = sortedAsc.filter((wk) =>
-    trackedAssets.every((asset) => roundTo(wk.assetNetR[asset] ?? 0, 2) <= -3.0),
+    trackedAssets.every((asset) => roundTo(wk.assetNetR[asset] ?? 0, 2) < -3.0),
   );
   const qualifyingSet = new Set(qualifyingWeeks.map((w) => w.weekStart));
 
   const w1Bounds = w1Start ? getCalendarWeekBounds(w1Start) : null;
-  const w1MondayMs = w1Bounds?.mondayMs ?? sortedAsc[sortedAsc.length - 1].mondayMs;
+  const w1MondayMs = w1Bounds?.mondayMs ?? maxMondayMs;
 
   let latestPair: {
     first: (typeof sortedAsc)[number];
@@ -1063,6 +1689,23 @@ function computePropKeyMethod(
     w1Start && w2Start && qualifyingSet.has(w1Start) && qualifyingSet.has(w2Start),
   );
 
+  // Follow-through (W+1..W+4) for the latest portfolio-wide streak
+  let streakFollowThroughR: number | null = null;
+  let streakFollowThroughObserved = 0;
+  if (latestPair) {
+    let sumR = 0;
+    for (let offset = 1; offset <= 4; offset++) {
+      const fStart = addDaysToIsoDate(latestPair.second.weekStart, offset * 7);
+      const fMs = parseIsoDateUtc(fStart)?.getTime() ?? Infinity;
+      if (fMs <= maxMondayMs) {
+        sumR += btWeekMap.get(fStart)?.netR ?? 0;
+        streakFollowThroughObserved += 1;
+      }
+    }
+    streakFollowThroughR =
+      streakFollowThroughObserved > 0 ? roundTo(sumR, 2) : null;
+  }
+
   const latestTwoWeekStreak: PropKeyStreakInfo | null = latestPair
     ? {
         startDate: latestPair.first.weekStart,
@@ -1076,13 +1719,39 @@ function computePropKeyMethod(
           0,
           Math.round((w1MondayMs - latestPair.second.mondayMs) / (7 * 86400000)),
         ),
+        followThroughR: streakFollowThroughR,
+        followThroughWeeksObserved: streakFollowThroughObserved,
       }
     : null;
+
+  // Compute per-asset Prop Key trigger summary across ALL Backtest assets
+  const fullAnalytics = calculateAkinatorFullAnalytics(
+    pureBacktest,
+    new Set(trackedAssets),
+    '3M',
+  );
+  const latestTrigger = fullAnalytics.triggersAllHistory[0] ?? null;
 
   return {
     status: isTriggeredOnW1W2 ? 'ACTIVE' : 'WAITING',
     latestTwoWeekStreak,
     btTrackedAssetsCount: trackedAssets.length,
+    perAssetTriggerCount: fullAnalytics.triggersAllHistory.length,
+    latestAssetTrigger: latestTrigger
+      ? {
+          asset: latestTrigger.asset,
+          week1Start: latestTrigger.week1Start,
+          week2Start: latestTrigger.week2Start,
+          week2End: latestTrigger.week2End,
+          combinedR: latestTrigger.combinedTriggerR,
+          followThroughR:
+            latestTrigger.followThroughWeeksObserved > 0
+              ? latestTrigger.followThroughTotalR
+              : null,
+          regimeAtTrigger: latestTrigger.regimeAtTrigger,
+        }
+      : null,
+    avgFollowThrough4WR: fullAnalytics.followThroughByRegime.all.avgTotal4WR,
   };
 }
 
@@ -1178,6 +1847,7 @@ export function calculateLastWeeksAndLastKey(
     ],
     propKeyMethod: computePropKeyMethod(
       btData.weekMap,
+      pureBacktest,
       btData.trackedAssets,
       w1Start,
       w2Start,

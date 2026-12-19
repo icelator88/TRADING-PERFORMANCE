@@ -505,6 +505,7 @@ function PropKeyMethodCard({
 }) {
   const isActive = propKey.status === 'ACTIVE';
   const streak = propKey.latestTwoWeekStreak;
+  const latestAsset = propKey.latestAssetTrigger;
 
   return (
     <div className="flex flex-col justify-between rounded-lg border border-[#1E2634] bg-[#121721] p-5 shadow-sm transition-colors hover:border-[#263042]">
@@ -518,10 +519,10 @@ function PropKeyMethodCard({
               align="right"
               text={
                 lang === 'en'
-                  ? 'Turns ACTIVE when all active Backtest assets produce a combined <= -3.0 R across 2 consecutive Mon–Fri weeks.'
+                  ? 'Turns ACTIVE when ALL Backtest assets (Titolari + Panchina) close strictly below -3.0 R across 2 consecutive Mon–Fri weeks. Also tracks individual per-asset triggers and W+1..W+4 follow-through.'
                   : lang === 'es'
-                    ? 'Se activa (ACTIVE) cuando todos los activos Backtest suman <= -3.0 R en 2 semanas Lun–Vie consecutivas.'
-                    : 'Diventa ACTIVE quando tutti gli asset Backtest registrano <= -3.0 R complessivi in 2 settimane Lun–Ven consecutive.'
+                    ? 'Se activa (ACTIVE) cuando TODOS los activos Backtest cierran estrictamente < -3.0 R en 2 semanas Lun–Vie consecutivas.'
+                    : 'Diventa ACTIVE quando TUTTI gli asset Backtest (Titolari + Panchina) chiudono strettamente < -3.0 R in 2 settimane Lun–Ven consecutive. Traccia anche i trigger per singolo asset e il follow-through W+1..W+4.'
               }
             />
           </div>
@@ -538,27 +539,27 @@ function PropKeyMethodCard({
 
         <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-[11px]">
           <span className="rounded border border-amber-500/40 bg-amber-500/10 px-1.5 py-0.5 font-semibold text-amber-400">
-            Backtest Only
+            Backtest Only · {propKey.btTrackedAssetsCount} asset
           </span>
           <span className="text-slate-400">
             {lang === 'en'
-              ? '2 consecutive wks <= -3.0 R (all active assets)'
+              ? '2 consecutive wks < -3.0 R'
               : lang === 'es'
-                ? '2 sem. consecutivas <= -3.0 R (todos los activos)'
-                : '2 sett. consecutive <= -3.0 R (tutti gli asset)'}
+                ? '2 sem. consecutivas < -3.0 R'
+                : '2 sett. consecutive < -3.0 R'}
           </span>
         </div>
 
-        <div className="mt-3 rounded-md border border-[#1E2634] bg-[#0B0E14] p-3">
+        <div className="mt-3 space-y-2.5 rounded-md border border-[#1E2634] bg-[#0B0E14] p-3">
           {streak ? (
-            <div className="space-y-2.5">
+            <div className="space-y-2">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[11px] font-medium text-slate-400">
                   {lang === 'en'
-                    ? 'Latest 2-Week Streak'
+                    ? 'Latest All-Asset Streak'
                     : lang === 'es'
-                      ? 'Última Racha de 2 Semanas'
-                      : 'Ultima Serie 2 Settimane'}
+                      ? 'Última Racha Global'
+                      : 'Ultima Serie Tutti gli Asset'}
                 </span>
                 <span className="font-mono text-[11px] font-semibold text-amber-400 tabular-nums">
                   {formatWeeksAgoLabel(streak.weeksAgo, lang)}
@@ -575,30 +576,74 @@ function PropKeyMethodCard({
                 </span>
               </div>
 
-              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#1E2634] pt-2 font-mono text-[10px] text-slate-500 tabular-nums">
-                <span>
-                  1: {formatDisplayDate(streak.week1Start)}–
-                  {formatDisplayDate(streak.week1End)}
-                </span>
-                <span>
-                  2: {formatDisplayDate(streak.week2Start)}–
-                  {formatDisplayDate(streak.week2End)}
-                </span>
-              </div>
+              {streak.followThroughR !== null ? (
+                <div className="flex items-center justify-between gap-2 border-t border-[#1E2634] pt-1.5 font-mono text-[10px] tabular-nums">
+                  <span className="text-slate-400">
+                    Follow-through (W+1..W+{streak.followThroughWeeksObserved}):
+                  </span>
+                  <span
+                    className={
+                      streak.followThroughR > 0
+                        ? 'font-semibold text-emerald-400'
+                        : streak.followThroughR < 0
+                          ? 'font-semibold text-rose-400'
+                          : 'text-slate-300'
+                    }
+                  >
+                    {formatR(streak.followThroughR)}
+                  </span>
+                </div>
+              ) : null}
             </div>
           ) : (
-            <div className="py-2 text-xs text-slate-500">
+            <div className="text-[11px] text-slate-500">
               {propKey.btTrackedAssetsCount === 0
                 ? lang === 'en'
                   ? 'No Backtest trades available.'
                   : 'Nessun dato Backtest disponibile.'
                 : lang === 'en'
-                  ? 'No 2 consecutive weeks <= -3.0 R across all active assets.'
+                  ? 'No 2 consecutive weeks < -3.0 R across all Backtest assets simultaneously.'
                   : lang === 'es'
-                    ? 'Sin 2 semanas consecutivas <= -3.0 R en todos los activos.'
-                    : 'Nessuna serie di 2 settimane consecutive <= -3.0 R su tutti gli asset.'}
+                    ? 'Sin 2 semanas consecutivas < -3.0 R en todos los activos Backtest.'
+                    : 'Nessuna serie simultanea di 2 settimane < -3.0 R su tutti gli asset.'}
             </div>
           )}
+
+          {latestAsset ? (
+            <div className="border-t border-[#1E2634] pt-2 font-mono text-[10px] tabular-nums">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-sans text-slate-400">
+                  {lang === 'en'
+                    ? `Per-asset triggers (${propKey.perAssetTriggerCount}):`
+                    : `Trigger per asset (${propKey.perAssetTriggerCount}):`}
+                </span>
+                <span className="font-semibold text-amber-300">
+                  {latestAsset.asset} ({formatR(latestAsset.combinedR)})
+                </span>
+              </div>
+              <div className="mt-0.5 flex items-center justify-between gap-2 text-slate-500">
+                <span>
+                  {formatDisplayDate(latestAsset.week1Start)}–
+                  {formatDisplayDate(latestAsset.week2End)}
+                </span>
+                {latestAsset.followThroughR !== null ? (
+                  <span
+                    className={
+                      latestAsset.followThroughR > 0
+                        ? 'text-emerald-400'
+                        : latestAsset.followThroughR < 0
+                          ? 'text-rose-400'
+                          : 'text-slate-300'
+                    }
+                  >
+                    4W: {formatR(latestAsset.followThroughR)}
+                  </span>
+                ) : (
+                  <span>4W: —</span>
+                )}
+              </div>
+            </div>
+          ) : null}
         </div>
       </div>
     </div>

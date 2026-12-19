@@ -262,6 +262,114 @@ export interface AkinatorScanResult {
   qualifyingWeeks: WeeklyAssetSummary[];
 }
 
+export type AkinatorTimeframe = '1M' | '3M';
+
+export type AkinatorScopeFilter = 'all' | 'titolari' | 'panchina';
+
+export type PersistenceRegime = 'positive' | 'negative' | 'neutral';
+
+export interface AssetMonthBucket {
+  monthKey: string; // YYYY-MM
+  label: string; // e.g. Ott 26 / Oct 26
+  netR: number;
+  tradeCount: number;
+  executedCount: number;
+  wins: number;
+  winRatePct: number;
+}
+
+export interface PropKeyFollowThroughWeek {
+  offset: number; // 1, 2, 3, 4
+  weekStart: string;
+  weekEnd: string;
+  netR: number | null; // null if beyond latest recorded week
+  tradeCount: number;
+}
+
+export interface AssetPropKeyTrigger {
+  id: string;
+  asset: string;
+  isTitolare: boolean;
+  week1Start: string;
+  week1End: string;
+  week1NetR: number;
+  week2Start: string;
+  week2End: string;
+  week2NetR: number;
+  combinedTriggerR: number;
+  monthKeyAtTrigger: string; // YYYY-MM of week2
+  regimeAtTrigger: PersistenceRegime;
+  priorMonthRAtTrigger: number | null;
+  followThroughWeeks: PropKeyFollowThroughWeek[];
+  followThroughTotalR: number;
+  followThroughWeeksObserved: number;
+}
+
+export interface ContinuationRateStats {
+  positiveOpportunities: number;
+  positiveContinuations: number;
+  positiveRatePct: number | null;
+  negativeOpportunities: number;
+  negativeContinuations: number;
+  negativeRatePct: number | null;
+}
+
+export interface AkinatorAssetRankingRow {
+  rank: number;
+  asset: string;
+  isTitolare: boolean;
+  windowNetR: number;
+  tradeCount: number;
+  executedCount: number;
+  winRatePct: number;
+  maxDrawdownR: number;
+  monthlyBreakdown: AssetMonthBucket[];
+  priorMonthR: number | null; // month immediately preceding window (or M-1 in 1M)
+  priorMonthKey: string | null;
+  regime: PersistenceRegime;
+  promotionCandidate: boolean; // Panchina + positive regime
+  benchCandidate: boolean; // Titolare + negative regime
+  continuationStats: ContinuationRateStats;
+  triggersInWindow: number;
+  triggersAllHistory: number;
+  allHistoryNetR: number;
+}
+
+export interface AkinatorRegimeFollowThroughSummary {
+  triggerCount: number;
+  observedTriggerCount: number;
+  avgWeek1R: number | null;
+  avgTotal4WR: number | null;
+  positiveFollowThroughPct: number | null;
+}
+
+export interface AkinatorFullAnalytics {
+  timeframe: AkinatorTimeframe;
+  referenceDate: string;
+  referenceMonthKey: string; // e.g. 2026-12
+  windowMonthKeys: string[]; // ['2026-12'] for 1M, ['2026-10','2026-11','2026-12'] for 3M
+  windowMonthLabels: string[];
+  allBacktestAssets: string[];
+  titolariCount: number;
+  panchinaCount: number;
+  rankings: AkinatorAssetRankingRow[];
+  positiveCount: number;
+  negativeCount: number;
+  neutralCount: number;
+  promotionCandidates: string[];
+  benchCandidates: string[];
+  globalContinuationStats: ContinuationRateStats;
+  triggersInWindow: AssetPropKeyTrigger[];
+  triggersAllHistory: AssetPropKeyTrigger[];
+  followThroughByRegime: {
+    positive: AkinatorRegimeFollowThroughSummary;
+    negative: AkinatorRegimeFollowThroughSummary;
+    neutral: AkinatorRegimeFollowThroughSummary;
+    all: AkinatorRegimeFollowThroughSummary;
+  };
+  portfolioScan: AkinatorScanResult;
+}
+
 export type PnlDistributionMode = 'monthly' | 'weekly' | 'daily';
 
 export interface PeriodRPoint {
