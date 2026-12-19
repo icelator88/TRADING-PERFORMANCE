@@ -70,6 +70,7 @@ import {
   calculateLastWeeksAndLastKey,
   calculateMissedStats,
   calculatePerformanceStats,
+  countMonFriCalendarWeeks,
   evaluateLiveOutperformanceMap,
   formatDisplayDate,
   formatPct,
@@ -1246,6 +1247,97 @@ export function App() {
     () => calculatePerformanceStats(dashboardWorkPauseComparison.workPauseTrades),
     [dashboardWorkPauseComparison.workPauseTrades],
   );
+
+  // Dedicated apples-to-apples alignment for "Matrice di Confronto Performance" and
+  // its 3 paired InstitutionalMetricsPanel comparison sub-cards directly below it.
+  // Does NOT alter Akinator or the main Backtest tab full-history dataset.
+  const matrixLiveStartDate = useMemo(() => {
+    const validDates = visibleDashboardLiveTrades
+      .map((tr) => tr.date)
+      .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d));
+    if (validDates.length === 0) return null;
+    return validDates.reduce((min, d) => (d < min ? d : min), validDates[0]);
+  }, [visibleDashboardLiveTrades]);
+
+  const matrixBacktestTrades = useMemo(() => {
+    if (isLastSyncedFilterActive) {
+      return backtestTrades.filter(
+        (tr) => tr.category === 'backtest' && lastSyncedIdSet.has(tr.id),
+      );
+    }
+    if (!matrixLiveStartDate) return [];
+    return dashboardPortfolioBacktest.filter(
+      (tr) =>
+        /^\d{4}-\d{2}-\d{2}$/.test(tr.date) && tr.date >= matrixLiveStartDate,
+    );
+  }, [
+    isLastSyncedFilterActive,
+    backtestTrades,
+    lastSyncedIdSet,
+    matrixLiveStartDate,
+    dashboardPortfolioBacktest,
+  ]);
+
+  const matrixBacktestStats = useMemo(
+    () => calculatePerformanceStats(matrixBacktestTrades),
+    [matrixBacktestTrades],
+  );
+
+  const matrixMissedTrades = useMemo(() => {
+    if (isLastSyncedFilterActive) {
+      return accountScopedMissedTrades.filter((tr) => lastSyncedIdSet.has(tr.id));
+    }
+    if (!matrixLiveStartDate) return [];
+    return dashboardPortfolioMissed.filter(
+      (tr) =>
+        /^\d{4}-\d{2}-\d{2}$/.test(tr.date) && tr.date >= matrixLiveStartDate,
+    );
+  }, [
+    isLastSyncedFilterActive,
+    accountScopedMissedTrades,
+    lastSyncedIdSet,
+    matrixLiveStartDate,
+    dashboardPortfolioMissed,
+  ]);
+
+  const matrixWorkPauseComparison = useMemo(
+    () =>
+      extractWorkPauseComparison({
+        backtestTrades: matrixBacktestTrades,
+        liveTrades: visibleDashboardLiveTrades,
+        missedTrades: matrixMissedTrades,
+      }),
+    [matrixBacktestTrades, visibleDashboardLiveTrades, matrixMissedTrades],
+  );
+
+  const matrixWorkPauseStats = useMemo(
+    () => calculatePerformanceStats(matrixWorkPauseComparison.workPauseTrades),
+    [matrixWorkPauseComparison.workPauseTrades],
+  );
+
+  const { matrixWindowEndDate, matrixWindowWeeks } = useMemo(() => {
+    if (!matrixLiveStartDate) {
+      return { matrixWindowEndDate: null as string | null, matrixWindowWeeks: 0 };
+    }
+    let maxDate = matrixLiveStartDate;
+    const considerDate = (d: string) => {
+      if (/^\d{4}-\d{2}-\d{2}$/.test(d) && d > maxDate) {
+        maxDate = d;
+      }
+    };
+    matrixBacktestTrades.forEach((tr) => considerDate(tr.date));
+    visibleDashboardLiveTrades.forEach((tr) => considerDate(tr.date));
+    matrixWorkPauseComparison.workPauseTrades.forEach((tr) => considerDate(tr.date));
+    return {
+      matrixWindowEndDate: maxDate,
+      matrixWindowWeeks: countMonFriCalendarWeeks(matrixLiveStartDate, maxDate),
+    };
+  }, [
+    matrixLiveStartDate,
+    matrixBacktestTrades,
+    visibleDashboardLiveTrades,
+    matrixWorkPauseComparison.workPauseTrades,
+  ]);
 
   const effectiveSelectedPnlPeriod = useMemo(() => {
     const btSource =
@@ -4241,22 +4333,46 @@ export function App() {
               emptyMessage={t.dashboard.noEquityData}
             />
 
-            {/* Comparison Matrix Table */}
+            {/* Comparison Matrix Table (Strictly Aligned to Journal Reale Start Date) */}
             <section className="overflow-hidden rounded-lg border border-[#1E2634] bg-[#121721] shadow-sm">
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#1E2634] px-5 py-3.5">
                 <h3 className="text-sm font-semibold text-slate-100">
                   {t.dashboard.comparisonTableTitle}
                 </h3>
-                {isLiveAligned && liveStartDate ? (
-                  <span className="font-mono text-[11px] text-emerald-300/90">
+                {matrixLiveStartDate ? (
+                  <span
+                    title={
+                      matrixWindowEndDate
+                        ? `${formatDisplayDate(matrixLiveStartDate)} → ${formatDisplayDate(matrixWindowEndDate)}`
+                        : formatDisplayDate(matrixLiveStartDate)
+                    }
+                    className="rounded border border-emerald-500/35 bg-emerald-500/10 px-2 py-0.5 font-mono text-[11px] text-emerald-300/90 tabular-nums"
+                  >
                     {lang === 'en'
-                      ? `Aligned from ${formatDisplayDate(liveStartDate)}`
+                      ? `Aligned from ${formatDisplayDate(matrixLiveStartDate)}`
                       : lang === 'es'
-                        ? `Alineado desde ${formatDisplayDate(liveStartDate)}`
-                        : `Allineato dal ${formatDisplayDate(liveStartDate)}`}
+                        ? `Alineado desde ${formatDisplayDate(matrixLiveStartDate)}`
+                        : `Allineato dal ${formatDisplayDate(matrixLiveStartDate)}`}
                   </span>
-                ) : null}
+                ) : (
+                  <span className="rounded border border-amber-500/35 bg-amber-500/10 px-2 py-0.5 font-mono text-[11px] text-amber-300/90">
+                    {lang === 'en'
+                      ? 'No Real Journal trades yet'
+                      : lang === 'es'
+                        ? 'Sin trades en Journal Reale'
+                        : 'Nessun trade in Journal Reale'}
+                  </span>
+                )}
               </div>
+              {!matrixLiveStartDate ? (
+                <div className="border-b border-[#1E2634] bg-amber-500/[0.06] px-5 py-2.5 text-xs text-amber-200/90">
+                  {lang === 'en'
+                    ? 'Record or import at least one Journal Reale trade under the active filters to align Backtest performance from the live trading start date.'
+                    : lang === 'es'
+                      ? 'Registra o importa al menos un trade en Journal Reale con los filtros activos para alinear el Backtest desde la fecha de inicio real.'
+                      : 'Registra o importa almeno un trade in Journal Reale con i filtri attivi per allineare automaticamente il Backtest dalla data di inizio operatività reale.'}
+                </div>
+              ) : null}
               <div className="overflow-x-auto">
                 <table className="w-full border-collapse text-left text-xs">
                   <thead>
@@ -4265,7 +4381,7 @@ export function App() {
                       <th className="px-5 py-3 text-right">{t.nav.backtest}</th>
                       <th className="px-5 py-3 text-right">
                         <div>{t.nav.live}</div>
-                        {dashboardWorkPauseComparison.excludedLiveCount > 0 ? (
+                        {matrixWorkPauseComparison.excludedLiveCount > 0 ? (
                           <div className="font-mono text-[10px] font-normal text-slate-400">
                             {lang === 'en' ? 'excl. PAUSA LAVORO' : 'escl. PAUSA LAVORO'}
                           </div>
@@ -4287,67 +4403,124 @@ export function App() {
                         {t.dashboard.tradesCount}
                       </td>
                       <td className="px-5 py-3 text-right text-slate-100">
-                        <div>{dashboardBacktestStats.totalTrades}</div>
-                        <div className="mt-0.5 text-[10px] text-slate-400">
-                          {dashboardBacktestStats.wins} TP
-                          {dashboardBacktestStats.partials > 0 ? (
-                            <>
-                              {' · '}
-                              <span className="text-cyan-300">
-                                {dashboardBacktestStats.partials} PARZ
-                              </span>
-                            </>
-                          ) : null}{' '}
-                          · {dashboardBacktestStats.losses} SL ·{' '}
-                          {dashboardBacktestStats.breakevens} BE · {dashboardBacktestStats.unfilled} UF
-                        </div>
+                        <div>{matrixBacktestStats.totalTrades}</div>
+                        {matrixBacktestStats.totalTrades > 0 ? (
+                          <div className="mt-0.5 text-[10px] text-slate-400">
+                            {matrixBacktestStats.wins} TP
+                            {matrixBacktestStats.partials > 0 ? (
+                              <>
+                                {' · '}
+                                <span className="text-cyan-300">
+                                  {matrixBacktestStats.partials} PARZ
+                                </span>
+                              </>
+                            ) : null}{' '}
+                            · {matrixBacktestStats.losses} SL ·{' '}
+                            {matrixBacktestStats.breakevens} BE · {matrixBacktestStats.unfilled} UF
+                          </div>
+                        ) : null}
                       </td>
                       <td className="px-5 py-3 text-right text-slate-100">
                         <div>{dashboardLiveStats.totalTrades}</div>
-                        <div className="mt-0.5 text-[10px] text-slate-400">
-                          {dashboardLiveStats.wins} TP
-                          {dashboardLiveStats.partials > 0 ? (
-                            <>
-                              {' · '}
-                              <span className="text-cyan-300">
-                                {dashboardLiveStats.partials} PARZ
-                              </span>
-                            </>
-                          ) : null}{' '}
-                          · {dashboardLiveStats.losses} SL ·{' '}
-                          {dashboardLiveStats.breakevens} BE · {dashboardLiveStats.unfilled} UF
-                        </div>
+                        {dashboardLiveStats.totalTrades > 0 ? (
+                          <div className="mt-0.5 text-[10px] text-slate-400">
+                            {dashboardLiveStats.wins} TP
+                            {dashboardLiveStats.partials > 0 ? (
+                              <>
+                                {' · '}
+                                <span className="text-cyan-300">
+                                  {dashboardLiveStats.partials} PARZ
+                                </span>
+                              </>
+                            ) : null}{' '}
+                            · {dashboardLiveStats.losses} SL ·{' '}
+                            {dashboardLiveStats.breakevens} BE · {dashboardLiveStats.unfilled} UF
+                          </div>
+                        ) : null}
                       </td>
                       <td className="px-5 py-3 text-right text-amber-200">
-                        <div>{dashboardWorkPauseStats.totalTrades}</div>
-                        <div className="mt-0.5 text-[10px] text-slate-400">
-                          {dashboardWorkPauseStats.wins} TP
-                          {dashboardWorkPauseStats.partials > 0 ? (
-                            <>
-                              {' · '}
-                              <span className="text-cyan-300">
-                                {dashboardWorkPauseStats.partials} PARZ
-                              </span>
-                            </>
-                          ) : null}{' '}
-                          · {dashboardWorkPauseStats.losses} SL ·{' '}
-                          {dashboardWorkPauseStats.breakevens} BE · {dashboardWorkPauseStats.unfilled} UF
-                        </div>
+                        <div>{matrixWorkPauseStats.totalTrades}</div>
+                        {matrixWorkPauseStats.totalTrades > 0 ? (
+                          <div className="mt-0.5 text-[10px] text-slate-400">
+                            {matrixWorkPauseStats.wins} TP
+                            {matrixWorkPauseStats.partials > 0 ? (
+                              <>
+                                {' · '}
+                                <span className="text-cyan-300">
+                                  {matrixWorkPauseStats.partials} PARZ
+                                </span>
+                              </>
+                            ) : null}{' '}
+                            · {matrixWorkPauseStats.losses} SL ·{' '}
+                            {matrixWorkPauseStats.breakevens} BE · {matrixWorkPauseStats.unfilled} UF
+                          </div>
+                        ) : null}
                       </td>
+                    </tr>
+                    <tr>
+                      <td className="px-5 py-3 font-sans text-slate-300">
+                        {lang === 'en'
+                          ? 'Trades per Week'
+                          : lang === 'es'
+                            ? 'Trades por Semana'
+                            : 'Trade a Settimana'}
+                      </td>
+                      {(() => {
+                        const unit =
+                          lang === 'en' ? '/ wk' : lang === 'es' ? '/ sem' : '/ sett';
+                        const weekSub =
+                          matrixWindowWeeks > 0
+                            ? lang === 'en'
+                              ? `over ${matrixWindowWeeks} ${matrixWindowWeeks === 1 ? 'wk' : 'wks'}`
+                              : lang === 'es'
+                                ? `en ${matrixWindowWeeks} sem`
+                                : `su ${matrixWindowWeeks} sett`
+                            : '—';
+                        const fmtPerWk = (count: number) =>
+                          matrixWindowWeeks > 0 && Number.isFinite(count / matrixWindowWeeks)
+                            ? `${(count / matrixWindowWeeks).toFixed(1)} ${unit}`
+                            : '—';
+                        return (
+                          <>
+                            <td className="px-5 py-3 text-right text-slate-100">
+                              <div>{fmtPerWk(matrixBacktestStats.totalTrades)}</div>
+                              <div className="mt-0.5 text-[10px] text-slate-400">
+                                {weekSub}
+                              </div>
+                            </td>
+                            <td className="px-5 py-3 text-right text-slate-100">
+                              <div>{fmtPerWk(dashboardLiveStats.totalTrades)}</div>
+                              <div className="mt-0.5 text-[10px] text-slate-400">
+                                {weekSub}
+                              </div>
+                            </td>
+                            <td className="px-5 py-3 text-right text-amber-200">
+                              <div>{fmtPerWk(matrixWorkPauseStats.totalTrades)}</div>
+                              <div className="mt-0.5 text-[10px] text-slate-400">
+                                {weekSub}
+                              </div>
+                            </td>
+                          </>
+                        );
+                      })()}
                     </tr>
                     <tr>
                       <td className="px-5 py-3 font-sans text-slate-300">
                         {t.dashboard.winRate}
                       </td>
                       <td className="px-5 py-3 text-right text-slate-100">
-                        {dashboardBacktestStats.winRatePct.toFixed(1)}%
+                        {matrixBacktestStats.totalTrades > 0
+                          ? `${matrixBacktestStats.winRatePct.toFixed(1)}%`
+                          : '—'}
                       </td>
                       <td className="px-5 py-3 text-right text-slate-100">
-                        {dashboardLiveStats.winRatePct.toFixed(1)}%
+                        {dashboardLiveStats.totalTrades > 0
+                          ? `${dashboardLiveStats.winRatePct.toFixed(1)}%`
+                          : '—'}
                       </td>
                       <td className="px-5 py-3 text-right text-amber-200">
-                        {dashboardWorkPauseStats.totalTrades > 0
-                          ? `${dashboardWorkPauseStats.winRatePct.toFixed(1)}%`
+                        {matrixWorkPauseStats.totalTrades > 0
+                          ? `${matrixWorkPauseStats.winRatePct.toFixed(1)}%`
                           : '—'}
                       </td>
                     </tr>
@@ -4356,14 +4529,18 @@ export function App() {
                         {t.journal.netRR}
                       </td>
                       <td className="px-5 py-3 text-right font-semibold text-emerald-400">
-                        {formatR(dashboardBacktestStats.netR)}
+                        {matrixBacktestStats.totalTrades > 0
+                          ? formatR(matrixBacktestStats.netR)
+                          : '—'}
                       </td>
                       <td className="px-5 py-3 text-right font-semibold text-sky-400">
-                        {formatR(dashboardLiveStats.netR)}
+                        {dashboardLiveStats.totalTrades > 0
+                          ? formatR(dashboardLiveStats.netR)
+                          : '—'}
                       </td>
                       <td className="px-5 py-3 text-right font-semibold text-amber-300">
-                        {dashboardWorkPauseStats.totalTrades > 0
-                          ? formatR(dashboardWorkPauseStats.netR)
+                        {matrixWorkPauseStats.totalTrades > 0
+                          ? formatR(matrixWorkPauseStats.netR)
                           : '—'}
                       </td>
                     </tr>
@@ -4372,14 +4549,18 @@ export function App() {
                         {t.dashboard.expectancy}
                       </td>
                       <td className="px-5 py-3 text-right text-slate-100">
-                        {formatR(dashboardBacktestStats.expectancyR)}
+                        {matrixBacktestStats.totalTrades > 0
+                          ? formatR(matrixBacktestStats.expectancyR)
+                          : '—'}
                       </td>
                       <td className="px-5 py-3 text-right text-slate-100">
-                        {formatR(dashboardLiveStats.expectancyR)}
+                        {dashboardLiveStats.totalTrades > 0
+                          ? formatR(dashboardLiveStats.expectancyR)
+                          : '—'}
                       </td>
                       <td className="px-5 py-3 text-right text-slate-300">
-                        {dashboardWorkPauseStats.totalTrades > 0
-                          ? formatR(dashboardWorkPauseStats.expectancyR)
+                        {matrixWorkPauseStats.totalTrades > 0
+                          ? formatR(matrixWorkPauseStats.expectancyR)
                           : '—'}
                       </td>
                     </tr>
@@ -4388,14 +4569,18 @@ export function App() {
                         {t.dashboard.maxDrawdown}
                       </td>
                       <td className="px-5 py-3 text-right text-rose-400">
-                        -{dashboardBacktestStats.maxDrawdownR.toFixed(2)} R
+                        {matrixBacktestStats.totalTrades > 0
+                          ? `-${matrixBacktestStats.maxDrawdownR.toFixed(2)} R`
+                          : '—'}
                       </td>
                       <td className="px-5 py-3 text-right text-rose-400">
-                        -{dashboardLiveStats.maxDrawdownR.toFixed(2)} R
+                        {dashboardLiveStats.totalTrades > 0
+                          ? `-${dashboardLiveStats.maxDrawdownR.toFixed(2)} R`
+                          : '—'}
                       </td>
                       <td className="px-5 py-3 text-right text-rose-300">
-                        {dashboardWorkPauseStats.totalTrades > 0
-                          ? `-${dashboardWorkPauseStats.maxDrawdownR.toFixed(2)} R`
+                        {matrixWorkPauseStats.totalTrades > 0
+                          ? `-${matrixWorkPauseStats.maxDrawdownR.toFixed(2)} R`
                           : '—'}
                       </td>
                     </tr>
@@ -4404,19 +4589,25 @@ export function App() {
                         {t.dashboard.profitFactor}
                       </td>
                       <td className="px-5 py-3 text-right text-slate-100">
-                        {dashboardBacktestStats.profitFactorInfinite
-                          ? 'Max'
-                          : dashboardBacktestStats.profitFactor.toFixed(2)}
+                        {matrixBacktestStats.totalTrades === 0
+                          ? '—'
+                          : matrixBacktestStats.profitFactorInfinite
+                            ? 'Max'
+                            : matrixBacktestStats.profitFactor.toFixed(2)}
                       </td>
                       <td className="px-5 py-3 text-right text-slate-100">
-                        {dashboardLiveStats.profitFactorInfinite ? 'Max' : dashboardLiveStats.profitFactor.toFixed(2)}
+                        {dashboardLiveStats.totalTrades === 0
+                          ? '—'
+                          : dashboardLiveStats.profitFactorInfinite
+                            ? 'Max'
+                            : dashboardLiveStats.profitFactor.toFixed(2)}
                       </td>
                       <td className="px-5 py-3 text-right text-slate-300">
-                        {dashboardWorkPauseStats.totalTrades === 0
+                        {matrixWorkPauseStats.totalTrades === 0
                           ? '—'
-                          : dashboardWorkPauseStats.profitFactorInfinite
+                          : matrixWorkPauseStats.profitFactorInfinite
                             ? 'Max'
-                            : dashboardWorkPauseStats.profitFactor.toFixed(2)}
+                            : matrixWorkPauseStats.profitFactor.toFixed(2)}
                       </td>
                     </tr>
                     <tr>
@@ -4424,19 +4615,25 @@ export function App() {
                         Payoff Ratio (R:R)
                       </td>
                       <td className="px-5 py-3 text-right text-slate-100">
-                        {dashboardBacktestStats.payoffRatio === null
-                          ? 'Max'
-                          : `${dashboardBacktestStats.payoffRatio.toFixed(2)} : 1`}
+                        {matrixBacktestStats.totalTrades === 0
+                          ? '—'
+                          : matrixBacktestStats.payoffRatio === null
+                            ? 'Max'
+                            : `${matrixBacktestStats.payoffRatio.toFixed(2)} : 1`}
                       </td>
                       <td className="px-5 py-3 text-right text-slate-100">
-                        {dashboardLiveStats.payoffRatio === null ? 'Max' : `${dashboardLiveStats.payoffRatio.toFixed(2)} : 1`}
+                        {dashboardLiveStats.totalTrades === 0
+                          ? '—'
+                          : dashboardLiveStats.payoffRatio === null
+                            ? 'Max'
+                            : `${dashboardLiveStats.payoffRatio.toFixed(2)} : 1`}
                       </td>
                       <td className="px-5 py-3 text-right text-slate-300">
-                        {dashboardWorkPauseStats.totalTrades === 0
+                        {matrixWorkPauseStats.totalTrades === 0
                           ? '—'
-                          : dashboardWorkPauseStats.payoffRatio === null
+                          : matrixWorkPauseStats.payoffRatio === null
                             ? 'Max'
-                            : `${dashboardWorkPauseStats.payoffRatio.toFixed(2)} : 1`}
+                            : `${matrixWorkPauseStats.payoffRatio.toFixed(2)} : 1`}
                       </td>
                     </tr>
                     <tr>
@@ -4444,36 +4641,47 @@ export function App() {
                         Sharpe Ratio / Sortino Ratio
                       </td>
                       <td className="px-5 py-3 text-right text-slate-100">
-                        {dashboardBacktestStats.sharpeRatio !== null
-                          ? dashboardBacktestStats.sharpeRatio.toFixed(2)
-                          : '0.00'}{' '}
-                        /{' '}
-                        {dashboardBacktestStats.sortinoInfinite
-                          ? 'Max'
-                          : dashboardBacktestStats.sortinoRatio !== null
-                            ? dashboardBacktestStats.sortinoRatio.toFixed(2)
-                            : '0.00'}
-                      </td>
-                      <td className="px-5 py-3 text-right text-slate-100">
-                        {dashboardLiveStats.sharpeRatio !== null ? dashboardLiveStats.sharpeRatio.toFixed(2) : '0.00'} /{' '}
-                        {dashboardLiveStats.sortinoInfinite
-                          ? 'Max'
-                          : dashboardLiveStats.sortinoRatio !== null
-                            ? dashboardLiveStats.sortinoRatio.toFixed(2)
-                            : '0.00'}
-                      </td>
-                      <td className="px-5 py-3 text-right text-slate-300">
-                        {dashboardWorkPauseStats.totalTrades === 0
+                        {matrixBacktestStats.totalTrades === 0
                           ? '—'
                           : `${
-                              dashboardWorkPauseStats.sharpeRatio !== null
-                                ? dashboardWorkPauseStats.sharpeRatio.toFixed(2)
+                              matrixBacktestStats.sharpeRatio !== null
+                                ? matrixBacktestStats.sharpeRatio.toFixed(2)
                                 : '0.00'
                             } / ${
-                              dashboardWorkPauseStats.sortinoInfinite
+                              matrixBacktestStats.sortinoInfinite
                                 ? 'Max'
-                                : dashboardWorkPauseStats.sortinoRatio !== null
-                                  ? dashboardWorkPauseStats.sortinoRatio.toFixed(2)
+                                : matrixBacktestStats.sortinoRatio !== null
+                                  ? matrixBacktestStats.sortinoRatio.toFixed(2)
+                                  : '0.00'
+                            }`}
+                      </td>
+                      <td className="px-5 py-3 text-right text-slate-100">
+                        {dashboardLiveStats.totalTrades === 0
+                          ? '—'
+                          : `${
+                              dashboardLiveStats.sharpeRatio !== null
+                                ? dashboardLiveStats.sharpeRatio.toFixed(2)
+                                : '0.00'
+                            } / ${
+                              dashboardLiveStats.sortinoInfinite
+                                ? 'Max'
+                                : dashboardLiveStats.sortinoRatio !== null
+                                  ? dashboardLiveStats.sortinoRatio.toFixed(2)
+                                  : '0.00'
+                            }`}
+                      </td>
+                      <td className="px-5 py-3 text-right text-slate-300">
+                        {matrixWorkPauseStats.totalTrades === 0
+                          ? '—'
+                          : `${
+                              matrixWorkPauseStats.sharpeRatio !== null
+                                ? matrixWorkPauseStats.sharpeRatio.toFixed(2)
+                                : '0.00'
+                            } / ${
+                              matrixWorkPauseStats.sortinoInfinite
+                                ? 'Max'
+                                : matrixWorkPauseStats.sortinoRatio !== null
+                                  ? matrixWorkPauseStats.sortinoRatio.toFixed(2)
                                   : '0.00'
                             }`}
                       </td>
@@ -4483,50 +4691,58 @@ export function App() {
                         Calmar / Recovery Factor
                       </td>
                       <td className="px-5 py-3 text-right text-slate-100">
-                        {dashboardBacktestStats.calmarRatio !== null
-                          ? dashboardBacktestStats.calmarRatio.toFixed(2)
-                          : dashboardBacktestStats.cagrPct !== null &&
-                              dashboardBacktestStats.cagrPct > 0 &&
-                              dashboardBacktestStats.maxDrawdownPct === 0
-                            ? 'Max'
-                            : 'N/A'}{' '}
-                        /{' '}
-                        {dashboardBacktestStats.recoveryFactor !== null
-                          ? dashboardBacktestStats.recoveryFactor.toFixed(2)
-                          : dashboardBacktestStats.netR > 0
-                            ? 'Max'
-                            : '0.00'}
-                      </td>
-                      <td className="px-5 py-3 text-right text-slate-100">
-                        {dashboardLiveStats.calmarRatio !== null
-                          ? dashboardLiveStats.calmarRatio.toFixed(2)
-                          : dashboardLiveStats.cagrPct !== null &&
-                              dashboardLiveStats.cagrPct > 0 &&
-                              dashboardLiveStats.maxDrawdownPct === 0
-                            ? 'Max'
-                            : 'N/A'}{' '}
-                        /{' '}
-                        {dashboardLiveStats.recoveryFactor !== null
-                          ? dashboardLiveStats.recoveryFactor.toFixed(2)
-                          : dashboardLiveStats.netR > 0
-                            ? 'Max'
-                            : '0.00'}
-                      </td>
-                      <td className="px-5 py-3 text-right text-slate-300">
-                        {dashboardWorkPauseStats.totalTrades === 0
+                        {matrixBacktestStats.totalTrades === 0
                           ? '—'
                           : `${
-                              dashboardWorkPauseStats.calmarRatio !== null
-                                ? dashboardWorkPauseStats.calmarRatio.toFixed(2)
-                                : dashboardWorkPauseStats.cagrPct !== null &&
-                                    dashboardWorkPauseStats.cagrPct > 0 &&
-                                    dashboardWorkPauseStats.maxDrawdownPct === 0
+                              matrixBacktestStats.calmarRatio !== null
+                                ? matrixBacktestStats.calmarRatio.toFixed(2)
+                                : matrixBacktestStats.cagrPct !== null &&
+                                    matrixBacktestStats.cagrPct > 0 &&
+                                    matrixBacktestStats.maxDrawdownPct === 0
                                   ? 'Max'
                                   : 'N/A'
                             } / ${
-                              dashboardWorkPauseStats.recoveryFactor !== null
-                                ? dashboardWorkPauseStats.recoveryFactor.toFixed(2)
-                                : dashboardWorkPauseStats.netR > 0
+                              matrixBacktestStats.recoveryFactor !== null
+                                ? matrixBacktestStats.recoveryFactor.toFixed(2)
+                                : matrixBacktestStats.netR > 0
+                                  ? 'Max'
+                                  : '0.00'
+                            }`}
+                      </td>
+                      <td className="px-5 py-3 text-right text-slate-100">
+                        {dashboardLiveStats.totalTrades === 0
+                          ? '—'
+                          : `${
+                              dashboardLiveStats.calmarRatio !== null
+                                ? dashboardLiveStats.calmarRatio.toFixed(2)
+                                : dashboardLiveStats.cagrPct !== null &&
+                                    dashboardLiveStats.cagrPct > 0 &&
+                                    dashboardLiveStats.maxDrawdownPct === 0
+                                  ? 'Max'
+                                  : 'N/A'
+                            } / ${
+                              dashboardLiveStats.recoveryFactor !== null
+                                ? dashboardLiveStats.recoveryFactor.toFixed(2)
+                                : dashboardLiveStats.netR > 0
+                                  ? 'Max'
+                                  : '0.00'
+                            }`}
+                      </td>
+                      <td className="px-5 py-3 text-right text-slate-300">
+                        {matrixWorkPauseStats.totalTrades === 0
+                          ? '—'
+                          : `${
+                              matrixWorkPauseStats.calmarRatio !== null
+                                ? matrixWorkPauseStats.calmarRatio.toFixed(2)
+                                : matrixWorkPauseStats.cagrPct !== null &&
+                                    matrixWorkPauseStats.cagrPct > 0 &&
+                                    matrixWorkPauseStats.maxDrawdownPct === 0
+                                  ? 'Max'
+                                  : 'N/A'
+                            } / ${
+                              matrixWorkPauseStats.recoveryFactor !== null
+                                ? matrixWorkPauseStats.recoveryFactor.toFixed(2)
+                                : matrixWorkPauseStats.netR > 0
                                   ? 'Max'
                                   : '0.00'
                             }`}
@@ -4537,14 +4753,18 @@ export function App() {
                         Risk of Ruin (20R)
                       </td>
                       <td className="px-5 py-3 text-right text-emerald-400">
-                        {dashboardBacktestStats.riskOfRuinPct.toFixed(2)}%
+                        {matrixBacktestStats.totalTrades > 0
+                          ? `${matrixBacktestStats.riskOfRuinPct.toFixed(2)}%`
+                          : '—'}
                       </td>
                       <td className="px-5 py-3 text-right text-sky-400">
-                        {dashboardLiveStats.riskOfRuinPct.toFixed(2)}%
+                        {dashboardLiveStats.totalTrades > 0
+                          ? `${dashboardLiveStats.riskOfRuinPct.toFixed(2)}%`
+                          : '—'}
                       </td>
                       <td className="px-5 py-3 text-right text-amber-300">
-                        {dashboardWorkPauseStats.totalTrades > 0
-                          ? `${dashboardWorkPauseStats.riskOfRuinPct.toFixed(2)}%`
+                        {matrixWorkPauseStats.totalTrades > 0
+                          ? `${matrixWorkPauseStats.riskOfRuinPct.toFixed(2)}%`
                           : '—'}
                       </td>
                     </tr>
@@ -4553,16 +4773,12 @@ export function App() {
               </div>
             </section>
 
-            {/* Institutional Analytics Summary: Backtest vs. Journal Reale */}
+            {/* Institutional Analytics Summary: Backtest vs. Journal Reale (Aligned to matrixLiveStartDate) */}
             <InstitutionalMetricsPanel
-              stats={dashboardBacktestStats}
-              pnlPrimaryStats={
-                liveStartDateByAsset.size > 0
-                  ? liveAlignedBacktestStats
-                  : undefined
-              }
+              stats={matrixBacktestStats}
+              pnlPrimaryStats={matrixLiveStartDate ? matrixBacktestStats : undefined}
               comparisonStats={dashboardLiveStats}
-              liveStartDate={effectiveLiveComparisonStartDate}
+              liveStartDate={matrixLiveStartDate}
               primaryLabel={t.nav.backtest}
               comparisonLabel={t.nav.live}
               lang={lang}

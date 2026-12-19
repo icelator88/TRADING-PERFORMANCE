@@ -712,6 +712,41 @@ export function getWeekMondayIso(isoDate: string): string | null {
 }
 
 /**
+ * Counts the number of Monday–Friday calendar weeks overlapping [startIsoDate, endIsoDate] inclusive.
+ * Returns 0 safely for invalid dates, inverted spans, or pure weekend-only ranges.
+ */
+export function countMonFriCalendarWeeks(
+  startIsoDate: string,
+  endIsoDate: string,
+): number {
+  const startDt = parseIsoDateUtc(startIsoDate);
+  const endDt = parseIsoDateUtc(endIsoDate);
+  if (!startDt || !endDt) return 0;
+  const startMs = startDt.getTime();
+  const endMs = endDt.getTime();
+  if (endMs < startMs) return 0;
+
+  const startBounds = getCalendarWeekBounds(startIsoDate);
+  const endBounds = getCalendarWeekBounds(endIsoDate);
+  if (!startBounds || !endBounds) return 0;
+
+  let count = 0;
+  const weekStepMs = 7 * 86400000;
+  const fridayOffsetMs = 4 * 86400000;
+  for (
+    let weekStartMs = startBounds.mondayMs;
+    weekStartMs <= endBounds.mondayMs;
+    weekStartMs += weekStepMs
+  ) {
+    const weekEndFriMs = weekStartMs + fridayOffsetMs;
+    if (weekStartMs <= endMs && weekEndFriMs >= startMs) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+/**
  * AKINATOR — FULL SCAN BACKTEST:
  * - Reads ONLY Backtest trades (ignores Live Journaling and Missed Trades).
  * - Groups trades strictly by Monday–Friday calendar weeks.
