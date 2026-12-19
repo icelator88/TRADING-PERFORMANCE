@@ -1011,6 +1011,36 @@ function computeContinuationStats(
   };
 }
 
+/**
+ * Computes monthly continuation rates (+→+ and −→−) for an arbitrary trade list
+ * using the exact same logic as Akinator's per-asset computeContinuationStats.
+ */
+export function calculateContinuationStatsFromTrades(
+  trades: TradeRecord[],
+): ContinuationRateStats {
+  const monthMap = new Map<string, InternalMonthAgg>();
+  trades.forEach((tr) => {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(tr.date)) return;
+    const mk = tr.date.slice(0, 7);
+    const r = Number.isFinite(tr.netR) ? tr.netR : 0;
+    const prev = monthMap.get(mk) ?? {
+      netR: 0,
+      tradeCount: 0,
+      executedCount: 0,
+      wins: 0,
+    };
+    const isExecuted = tr.outcome !== 'UNFILLED';
+    const isWin = tr.outcome === 'TP' || (tr.outcome === 'PARZIALE' && r > 0);
+    monthMap.set(mk, {
+      netR: prev.netR + r,
+      tradeCount: prev.tradeCount + 1,
+      executedCount: prev.executedCount + (isExecuted ? 1 : 0),
+      wins: prev.wins + (isWin ? 1 : 0),
+    });
+  });
+  return computeContinuationStats(monthMap);
+}
+
 function computeRegimeAtTrigger(
   monthMap: Map<string, InternalMonthAgg>,
   triggerMonthKey: string,

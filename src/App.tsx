@@ -20,6 +20,7 @@ import { onAuthStateChanged, type User } from 'firebase/auth';
 import { AccountSelector } from './components/AccountSelector';
 import { AiDisciplineCoachCard } from './components/AiDisciplineCoachCard';
 import { AkinatorCard } from './components/AkinatorCard';
+import { BacktestLiveComparisonStrip } from './components/BacktestLiveComparisonStrip';
 import { ConfirmModal } from './components/ConfirmModal';
 import { DrawdownChart } from './components/DrawdownChart';
 import { EquityChart } from './components/EquityChart';
@@ -4825,6 +4826,14 @@ export function App() {
         {/* TAB 2: BACKTEST */}
         {activeTab === 'backtest' ? (
           <div className="space-y-6">
+            <BacktestLiveComparisonStrip
+              backtestTrades={dashboardPortfolioBacktest}
+              liveTrades={dashboardPortfolioLive}
+              lang={lang}
+              selectedSetup={selectedSetup}
+              assetFilter={assetFilter}
+            />
+
             <div>
               <h1 className="text-lg font-semibold text-slate-100">
                 {t.journal.backtestHeading}
