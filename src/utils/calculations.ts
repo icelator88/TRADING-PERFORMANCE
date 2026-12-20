@@ -216,13 +216,48 @@ export function normalizeSetupName(raw: string | undefined | null): string {
   return 'S1';
 }
 
+function parseSortableDateKey(raw: string): string {
+  const s = String(raw ?? '').trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  const isoMatch = /^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:\s|$|T|,)/.exec(s);
+  if (isoMatch) {
+    return `${isoMatch[1]}-${isoMatch[2].padStart(2, '0')}-${isoMatch[3].padStart(2, '0')}`;
+  }
+  const itMatch = /^(\d{1,2})[/\-.](\d{1,2})[/\-.](\d{2,4})(?:\s|$|T|,)/.exec(s);
+  if (itMatch) {
+    const y = itMatch[3].length === 2 ? `20${itMatch[3]}` : itMatch[3];
+    return `${y}-${itMatch[2].padStart(2, '0')}-${itMatch[1].padStart(2, '0')}`;
+  }
+  return s;
+}
+
+function parseSortableTimeMinutes(raw: string | undefined): number {
+  if (!raw) return -1;
+  const m = /^(\d{1,2})\s*[:.h]\s*(\d{2})/.exec(raw.trim());
+  if (!m) return -1;
+  const hh = Number(m[1]);
+  const mm = Number(m[2]);
+  if (
+    !Number.isFinite(hh) ||
+    !Number.isFinite(mm) ||
+    hh < 0 ||
+    hh > 23 ||
+    mm < 0 ||
+    mm > 59
+  ) {
+    return -1;
+  }
+  return hh * 60 + mm;
+}
+
 export function sortTradesChronologically(trades: TradeRecord[]): TradeRecord[] {
   return [...trades].sort((a, b) => {
-    const cmp = a.date.localeCompare(b.date);
-    if (cmp !== 0) return cmp;
-    const ta = a.entryTime || '';
-    const tb = b.entryTime || '';
-    if (ta !== tb) return ta.localeCompare(tb);
+    const da = parseSortableDateKey(a.date);
+    const db = parseSortableDateKey(b.date);
+    if (da !== db) return da < db ? -1 : 1;
+    const ta = parseSortableTimeMinutes(a.entryTime);
+    const tb = parseSortableTimeMinutes(b.entryTime);
+    if (ta !== tb) return ta - tb;
     const createdDiff = a.createdAt - b.createdAt;
     if (createdDiff !== 0) return createdDiff;
     return a.id.localeCompare(b.id);

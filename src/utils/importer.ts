@@ -29,6 +29,7 @@ import {
   normalizeSetupName,
   roundTo,
   runRowCalculationEngine,
+  sortTradesChronologically,
 } from './calculations';
 
 if (typeof pdfWorkerUrl === 'string') {
@@ -224,16 +225,43 @@ export function parseNumericRCell(raw: unknown): number | null {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
+function formatValidIsoDate(year: number, month: number, day: number): string {
+  if (
+    !Number.isInteger(year) ||
+    !Number.isInteger(month) ||
+    !Number.isInteger(day) ||
+    year < 1900 ||
+    year > 2200 ||
+    month < 1 ||
+    month > 12 ||
+    day < 1 ||
+    day > 31
+  ) {
+    return '';
+  }
+  const dt = new Date(Date.UTC(year, month - 1, day));
+  if (
+    dt.getUTCFullYear() !== year ||
+    dt.getUTCMonth() + 1 !== month ||
+    dt.getUTCDate() !== day
+  ) {
+    return '';
+  }
+  return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+
 /**
- * Converts Excel numeric serials (e.g. 45672), Date objects, YYYY-MM-DD, DD/MM/YYYY
- * cleanly to YYYY-MM-DD. Returns trimmed original string if non-empty fallback needed.
+ * Converts Excel numeric serials (e.g. 45672), Date objects, ISO YYYY-MM-DD,
+ * or Italian DD/MM/YYYY strictly to YYYY-MM-DD.
+ * NEVER interprets ambiguous or non-Italian dates as MM/DD/YYYY; invalid dates return ''.
  */
 export function normalizeImportDate(raw: unknown): string {
   if (raw instanceof Date && !Number.isNaN(raw.getTime())) {
-    const y = raw.getFullYear();
-    const m = String(raw.getMonth() + 1).padStart(2, '0');
-    const d = String(raw.getDate()).padStart(2, '0');
-    return `${y}-${m}-${d}`;
+    return formatValidIsoDate(
+      raw.getFullYear(),
+      raw.getMonth() + 1,
+      raw.getDate(),
+    );
   }
 
   const numericVal =
@@ -244,14 +272,17 @@ export function normalizeImportDate(raw: unknown): string {
         : NaN;
 
   if (Number.isFinite(numericVal) && numericVal > 20000 && numericVal < 90000) {
-    const utcDays = Math.floor(numericVal - 25569);
+    // Small epsilon prevents IEEE-754 precision issues (e.g. 45671.99999998) from shifting back 1 day
+    const utcDays = Math.floor(numericVal + 1e-6 - 25569);
     const dt = new Date(utcDays * 86400 * 1000);
     if (!Number.isNaN(dt.getTime())) {
-      const y = dt.getUTCFullYear();
-      const m = String(dt.getUTCMonth() + 1).padStart(2, '0');
-      const d = String(dt.getUTCDate()).padStart(2, '0');
-      return `${y}-${m}-${d}`;
+      return formatValidIsoDate(
+        dt.getUTCFullYear(),
+        dt.getUTCMonth() + 1,
+        dt.getUTCDate(),
+      );
     }
+    return '';
   }
 
   const s = String(raw ?? '')
@@ -261,31 +292,28 @@ export function normalizeImportDate(raw: unknown): string {
     .replace(/\s+/g, ' ');
   if (!s) return '';
 
-  // YYYY-MM-DD or YYYY/MM/DD
-  const isoMatch = /^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})/.exec(s);
+  // ISO YYYY-MM-DD (or YYYY/MM/DD, YYYY.MM.DD) with optional trailing time
+  const isoMatch = /^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:\s|$|T|,)/.exec(s);
   if (isoMatch) {
-    return `${isoMatch[1]}-${isoMatch[2].padStart(2, '0')}-${isoMatch[3].padStart(2, '0')}`;
+    return formatValidIsoDate(
+      Number(isoMatch[1]),
+      Number(isoMatch[2]),
+      Number(isoMatch[3]),
+    );
   }
 
-  // DD/MM/YYYY or MM/DD/YYYY (supports 1- or 2-digit day/month, 2- or 4-digit year)
-  const slashMatch = /^(\d{1,2})[/\-.](\d{1,2})[/\-.](\d{2,4})/.exec(s);
-  if (slashMatch) {
-    let p1 = Number(slashMatch[1]);
-    let p2 = Number(slashMatch[2]);
-    const y = slashMatch[3].length === 2 ? `20${slashMatch[3]}` : slashMatch[3];
-
-    if (p2 > 12 && p1 >= 1 && p1 <= 12) {
-      const tmp = p1;
-      p1 = p2;
-      p2 = tmp;
-    }
-
-    if (p2 >= 1 && p2 <= 12 && p1 >= 1 && p1 <= 31) {
-      return `${y}-${String(p2).padStart(2, '0')}-${String(p1).padStart(2, '0')}`;
-    }
+  // Strictly Italian DD/MM/YYYY (supports 1- or 2-digit day/month, 2- or 4-digit year, optional trailing time).
+  // Never swaps day and month to parse MM/DD/YYYY.
+  const itMatch = /^(\d{1,2})[/\-.](\d{1,2})[/\-.](\d{2,4})(?:\s|$|T|,)/.exec(s);
+  if (itMatch) {
+    const day = Number(itMatch[1]);
+    const month = Number(itMatch[2]);
+    const year =
+      itMatch[3].length === 2 ? Number(`20${itMatch[3]}`) : Number(itMatch[3]);
+    return formatValidIsoDate(year, month, day);
   }
 
-  return s;
+  return '';
 }
 
 function extractEmbeddedTime(raw: unknown): string {
@@ -303,19 +331,21 @@ function extractEmbeddedTime(raw: unknown): string {
         : NaN;
 
   if (Number.isFinite(numericVal) && numericVal > 20000 && numericVal < 90000) {
-    const frac = numericVal - Math.floor(numericVal);
+    const shifted = numericVal + 1e-6;
+    const frac = shifted - Math.floor(shifted);
     if (frac > 0.0001) {
       const totalMinutes = Math.round(frac * 24 * 60);
       const hh = String(Math.floor(totalMinutes / 60) % 24).padStart(2, '0');
       const mm = String(totalMinutes % 60).padStart(2, '0');
       return `${hh}:${mm}`;
     }
+    return '';
   }
 
   const s = String(raw ?? '')
     .replace(/\u00A0/g, ' ')
     .trim();
-  const timeInStr = /(?:T|\s)(\d{1,2})\s*[:.h]\s*(\d{2})(?:[:.]\d{2})?\s*(AM|PM)?/i.exec(s);
+  const timeInStr = /(?:T|,\s*|\s)(\d{1,2})\s*[:.h]\s*(\d{2})(?:[:.]\d{2})?\s*(AM|PM)?/i.exec(s);
   if (timeInStr) {
     let hh = Number(timeInStr[1]);
     const mm = Number(timeInStr[2]);
@@ -360,18 +390,23 @@ export function normalizeImportTime(raw: unknown): string {
       ? Number(s.replace(',', '.'))
       : NaN;
     if (Number.isFinite(serialMatch) && serialMatch >= 0) {
-      const frac = serialMatch >= 1 ? serialMatch - Math.floor(serialMatch) : serialMatch;
+      const shifted = serialMatch + 1e-6;
+      const frac = shifted >= 1 ? shifted - Math.floor(shifted) : shifted;
       const totalMinutes = Math.round(frac * 24 * 60);
       const hh = String(Math.floor(totalMinutes / 60) % 24).padStart(2, '0');
       const mm = String(totalMinutes % 60).padStart(2, '0');
       return `${hh}:${mm}`;
     }
 
-    return extractEmbeddedTime(s) || s;
+    return extractEmbeddedTime(s);
   }
 
   if (typeof raw === 'number' && Number.isFinite(raw) && raw >= 0) {
-    const frac = raw >= 1 ? raw - Math.floor(raw) : raw;
+    const shifted = raw + 1e-6;
+    const frac = raw >= 1 ? shifted - Math.floor(shifted) : raw;
+    if (raw >= 1 && frac < 0.0001) {
+      return '';
+    }
     const totalMinutes = Math.round(frac * 24 * 60);
     const hh = String(Math.floor(totalMinutes / 60) % 24).padStart(2, '0');
     const mm = String(totalMinutes % 60).padStart(2, '0');
@@ -793,10 +828,13 @@ export function upsertImportedTrades(
   existingTrades: TradeRecord[],
   incomingTrades: TradeRecord[],
 ): UpsertImportedTradesResult {
+  const orderedIncoming = sortTradesChronologically(incomingTrades);
+  const orderedExisting = sortTradesChronologically(existingTrades);
+
   const existingById = new Map<string, TradeRecord>();
   const existingByTicket = new Map<string, TradeRecord[]>();
   const existingByDateAsset = new Map<string, TradeRecord[]>();
-  existingTrades.forEach((tr) => {
+  orderedExisting.forEach((tr) => {
     if (tr.id) existingById.set(tr.id, tr);
     const ticket = extractTradeTicketToken(tr);
     if (ticket) {
@@ -823,7 +861,7 @@ export function upsertImportedTrades(
   };
 
   // Pass 0: Global exact Ticket or ID match (independent of sheet row index or edited fields)
-  incomingTrades.forEach((incoming, idx) => {
+  orderedIncoming.forEach((incoming, idx) => {
     if (incoming.id) {
       const idMatch = existingById.get(incoming.id);
       if (idMatch && !claimedExistingIds.has(idMatch.id)) {
@@ -846,7 +884,7 @@ export function upsertImportedTrades(
   const runPass = (
     predicate: (existing: TradeRecord, incoming: TradeRecord) => boolean,
   ) => {
-    incomingTrades.forEach((incoming, idx) => {
+    orderedIncoming.forEach((incoming, idx) => {
       if (matchedPairByIncomingIdx.has(idx)) return;
       const candidates = existingByDateAsset.get(buildTradeDateAssetKey(incoming));
       if (!candidates || candidates.length === 0) return;
@@ -911,42 +949,54 @@ export function upsertImportedTrades(
   const updatedTrades: TradeRecord[] = [];
   let unchangedCount = 0;
 
-  const seenNewIds = new Set<string>();
-  const seenNewBatchKeys = new Set<string>();
+  const seenEffectiveIds = new Set<string>();
+  const seenEffectiveBatchKeys = new Set<string>();
 
-  incomingTrades.forEach((incoming, idx) => {
+  const toBatchKey = (tr: TradeRecord): string => {
+    const dupKey = buildTradeDuplicateKey(tr);
+    const tableTag = extractTableAssetTag(tr.id);
+    return tableTag ? `${dupKey}|${tableTag}` : dupKey;
+  };
+
+  // Seed matched/updated rows first so duplicate copies of existing/updated rows
+  // with different spreadsheet row indices can never slip through as brand new trades.
+  orderedIncoming.forEach((incoming, idx) => {
     const matchedExisting = matchedPairByIncomingIdx.get(idx);
-    if (matchedExisting) {
-      const merged = mergeImportedTradeWithExisting(matchedExisting, incoming);
-      if (areTradesEquivalentForUpsert(matchedExisting, merged)) {
-        unchangedCount += 1;
-      } else {
-        updatedTrades.push(merged);
-      }
-      return;
+    if (!matchedExisting) return;
+    const merged = mergeImportedTradeWithExisting(matchedExisting, incoming);
+    if (matchedExisting.id) seenEffectiveIds.add(matchedExisting.id);
+    if (incoming.id) seenEffectiveIds.add(incoming.id);
+    seenEffectiveBatchKeys.add(toBatchKey(incoming));
+    seenEffectiveBatchKeys.add(toBatchKey(merged));
+    if (areTradesEquivalentForUpsert(matchedExisting, merged)) {
+      unchangedCount += 1;
+    } else {
+      updatedTrades.push(merged);
     }
+  });
 
-    if (incoming.id && seenNewIds.has(incoming.id)) {
+  orderedIncoming.forEach((incoming, idx) => {
+    if (matchedPairByIncomingIdx.has(idx)) return;
+
+    if (incoming.id && seenEffectiveIds.has(incoming.id)) {
       unchangedCount += 1;
       return;
     }
 
-    const dupKey = buildTradeDuplicateKey(incoming);
-    const tableTag = extractTableAssetTag(incoming.id);
-    const batchKey = tableTag ? `${dupKey}|${tableTag}` : dupKey;
-    if (seenNewBatchKeys.has(batchKey)) {
+    const batchKey = toBatchKey(incoming);
+    if (seenEffectiveBatchKeys.has(batchKey)) {
       unchangedCount += 1;
       return;
     }
 
-    if (incoming.id) seenNewIds.add(incoming.id);
-    seenNewBatchKeys.add(batchKey);
+    if (incoming.id) seenEffectiveIds.add(incoming.id);
+    seenEffectiveBatchKeys.add(batchKey);
     addedTrades.push(incoming);
   });
 
   return {
-    addedTrades,
-    updatedTrades,
+    addedTrades: sortTradesChronologically(addedTrades),
+    updatedTrades: sortTradesChronologically(updatedTrades),
     unchangedCount,
   };
 }
@@ -1119,7 +1169,19 @@ function resolveHeaderColumns(row: unknown[]): {
       detected.session = idx;
       matchedNamedCount++;
       maxIdx = Math.max(maxIdx, idx);
-    } else if ((label === 'ORARIO' || label === 'ORA' || label === 'TIME') && detected.time === undefined) {
+    } else if (
+      (label === 'ORARIO' ||
+        label === 'ORA' ||
+        label === 'TIME' ||
+        label === 'ORARIO INGRESSO' ||
+        label === 'ORA INGRESSO' ||
+        label === 'ENTRY TIME' ||
+        label === 'ORARIO ENTRY' ||
+        label === 'ORA ENTRY' ||
+        label === 'ORA APERTURA' ||
+        label === 'OPEN TIME') &&
+      detected.time === undefined
+    ) {
       detected.time = idx;
       matchedNamedCount++;
       maxIdx = Math.max(maxIdx, idx);
@@ -2138,7 +2200,10 @@ export function buildTradesFromSheet(
     const entryParsed = parseNumericRCell(fieldValues.entryPrice);
     const slParsed = parseNumericRCell(fieldValues.slPrice);
     const tpParsed = parseNumericRCell(fieldValues.tpPrice);
-    const normEntryTime = normalizeImportTime(fieldValues.entryTime ?? rawRow.ORARIO ?? '');
+    const embeddedTimeFromDate = extractEmbeddedTime(fieldValues.date ?? rawRow.DATA);
+    const normEntryTime =
+      normalizeImportTime(fieldValues.entryTime ?? rawRow.ORARIO ?? '') ||
+      embeddedTimeFromDate;
 
     const mappedReason = String(
       fieldValues.missedReason ?? rawRow['MOTIVO MANCATO'] ?? '',
@@ -2228,7 +2293,10 @@ export function buildTradesFromSheet(
     trades.push(runRowCalculationEngine(base));
   });
 
-  return trades;
+  return sortTradesChronologically(trades).map((tr, sortedIdx) => ({
+    ...tr,
+    createdAt: now + sortedIdx,
+  }));
 }
 
 export function exportTradesCsv(trades: TradeRecord[], filenamePrefix: string): void {
@@ -2438,7 +2506,11 @@ export function parseBackupJsonContent(rawText: string): {
       else if (tr.category === 'missed') missed.push(tr);
       else live.push(tr);
     });
-    return { backtest, live, missed };
+    return {
+      backtest: sortTradesChronologically(backtest),
+      live: sortTradesChronologically(live),
+      missed: sortTradesChronologically(missed),
+    };
   }
 
   if (parsed && typeof parsed === 'object') {
@@ -2471,5 +2543,9 @@ export function parseBackupJsonContent(rawText: string): {
     });
   }
 
-  return { backtest, live, missed };
+  return {
+    backtest: sortTradesChronologically(backtest),
+    live: sortTradesChronologically(live),
+    missed: sortTradesChronologically(missed),
+  };
 }

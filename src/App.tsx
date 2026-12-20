@@ -86,6 +86,7 @@ import {
   formatPct,
   formatR,
   roundTo,
+  sortTradesChronologically,
 } from './utils/calculations';
 import {
   batchCreateMissedTradesInFirestore,
@@ -604,8 +605,8 @@ export function App() {
           cloudIdsRef.current = new Set(cloudTrades.map((tr) => tr.id));
           const { bt, lv } = splitTradesByCategory(cloudTrades);
 
-          setBacktestTrades(bt);
-          setLiveTrades(lv);
+          setBacktestTrades(sortTradesChronologically(bt));
+          setLiveTrades(sortTradesChronologically(lv));
           setCloudSyncStatus('synced');
         },
         (err) => {
@@ -617,7 +618,7 @@ export function App() {
         (cloudMissed) => {
           if (!active) return;
           missedCloudIdsRef.current = new Set(cloudMissed.map((tr) => tr.id));
-          setMissedTrades(cloudMissed);
+          setMissedTrades(sortTradesChronologically(cloudMissed));
           setCloudSyncStatus('synced');
         },
         (err) => {
@@ -1770,12 +1771,21 @@ export function App() {
     added: TradeRecord[],
     updated: TradeRecord[],
   ): TradeRecord[] => {
-    if (added.length === 0 && updated.length === 0) return prev;
+    if (added.length === 0 && updated.length === 0) {
+      return sortTradesChronologically(prev);
+    }
     const updatedById = new Map(updated.map((tr) => [tr.id, tr]));
-    const replaced = prev.map((tr) => updatedById.get(tr.id) ?? tr);
-    const existingIds = new Set(replaced.map((tr) => tr.id));
-    const freshAdded = added.filter((tr) => !existingIds.has(tr.id));
-    return [...replaced, ...freshAdded];
+    const byId = new Map<string, TradeRecord>();
+    for (const tr of prev) {
+      byId.set(tr.id, updatedById.get(tr.id) ?? tr);
+    }
+    for (const tr of updated) {
+      if (!byId.has(tr.id)) byId.set(tr.id, tr);
+    }
+    for (const tr of added) {
+      if (!byId.has(tr.id)) byId.set(tr.id, tr);
+    }
+    return sortTradesChronologically(Array.from(byId.values()));
   };
 
   const normalizeImportedCategory = (
@@ -2459,7 +2469,7 @@ export function App() {
             unique.push(tr);
           }
         });
-        keptByCategory[cat] = unique;
+        keptByCategory[cat] = sortTradesChronologically(unique);
       });
 
       const totalDuplicates = mainDuplicateIds.length + missedDuplicateIds.length;
@@ -3328,13 +3338,19 @@ export function App() {
                     }
 
                     if (addedBt.length > 0) {
-                      setBacktestTrades((prev) => [...prev, ...addedBt]);
+                      setBacktestTrades((prev) =>
+                        sortTradesChronologically([...prev, ...addedBt]),
+                      );
                     }
                     if (addedLive.length > 0) {
-                      setLiveTrades((prev) => [...prev, ...addedLive]);
+                      setLiveTrades((prev) =>
+                        sortTradesChronologically([...prev, ...addedLive]),
+                      );
                     }
                     if (addedMissed.length > 0) {
-                      setMissedTrades((prev) => [...prev, ...addedMissed]);
+                      setMissedTrades((prev) =>
+                        sortTradesChronologically([...prev, ...addedMissed]),
+                      );
                     }
 
                     showToast(

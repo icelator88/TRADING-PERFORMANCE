@@ -5,6 +5,7 @@ import type {
   TradeCategory,
   TradeRecord,
 } from '../types/trading';
+import { sortTradesChronologically } from './calculations';
 import {
   autoDetectColumnMapping,
   buildTradesFromSheet,
@@ -237,7 +238,7 @@ export function parseGoogleSheetWorkbookBuffer(
   }
 
   return {
-    trades: allTrades,
+    trades: sortTradesChronologically(allTrades),
     sheetNames: matchedWorkbookTabs,
     matchedTabs,
   };

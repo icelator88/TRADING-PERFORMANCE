@@ -11,6 +11,7 @@ import {
   type TradeRecord,
   TRADING_ACCOUNTS,
 } from '../types/trading';
+import { sortTradesChronologically } from '../utils/calculations';
 import {
   autoDetectColumnMapping,
   buildTradesFromSheet,
@@ -124,7 +125,7 @@ export function ImportModal({
       tableOffset += Math.max(1, sheet.blockCounts.length);
       result.push(...sheetTrades);
     });
-    return result;
+    return sortTradesChronologically(result);
   }, [isOpen, sheets, selectedSheetIdx, activeSheet, mapping, targetCategory, setupOverride, importAsset, importAccountId]);
 
   const {
