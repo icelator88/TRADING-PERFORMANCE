@@ -20,6 +20,15 @@ import { onAuthStateChanged, type User } from 'firebase/auth';
 import { AccountSelector } from './components/AccountSelector';
 import { AiDisciplineCoachCard } from './components/AiDisciplineCoachCard';
 import { AkinatorCard } from './components/AkinatorCard';
+import {
+  type BacktestCompareMode,
+  type BacktestDatePreset,
+  BacktestDateRangeBar,
+  computeSpanCalendarWeeks,
+  isValidIsoDate,
+  resolveBacktestCompareRange,
+  resolveBacktestPrimaryRange,
+} from './components/BacktestDateRangeBar';
 import { BacktestLiveComparisonStrip } from './components/BacktestLiveComparisonStrip';
 import { ConfirmModal } from './components/ConfirmModal';
 import { DrawdownChart } from './components/DrawdownChart';
@@ -176,6 +185,15 @@ export function App() {
   const [selectedPnlPeriod, setSelectedPnlPeriod] = useState<string | null>(null);
   const [focusedMistakeFilter, setFocusedMistakeFilter] =
     useState<LastMistakeInfo | null>(null);
+
+  // Backtest tab ("Database Backtest") date range & historical period comparison state
+  const [btDatePreset, setBtDatePreset] = useState<BacktestDatePreset>('ALL');
+  const [btCustomFrom, setBtCustomFrom] = useState<string>('');
+  const [btCustomTo, setBtCustomTo] = useState<string>('');
+  const [btCompareEnabled, setBtCompareEnabled] = useState<boolean>(false);
+  const [btCompareMode, setBtCompareMode] = useState<BacktestCompareMode>('auto');
+  const [btCompareFrom, setBtCompareFrom] = useState<string>('');
+  const [btCompareTo, setBtCompareTo] = useState<string>('');
 
   // Modals
   const [tradeModalOpen, setTradeModalOpen] = useState(false);
@@ -2721,8 +2739,119 @@ export function App() {
     return timePart && timePart !== '00:00' ? `${datePart} ${timePart}` : datePart;
   }, [accountCutoffTimestamp]);
 
+  // Backtest tab date range bounds & filtered datasets (isolated from Dashboard/Akinator/Journal Reale)
+  const { btDatasetMinDate, btDatasetMaxDate } = useMemo(() => {
+    let minDate: string | null = null;
+    let maxDate: string | null = null;
+    for (const tr of dashboardPortfolioBacktest) {
+      if (!isValidIsoDate(tr.date)) continue;
+      if (minDate === null || tr.date < minDate) minDate = tr.date;
+      if (maxDate === null || tr.date > maxDate) maxDate = tr.date;
+    }
+    return { btDatasetMinDate: minDate, btDatasetMaxDate: maxDate };
+  }, [dashboardPortfolioBacktest]);
+
+  const btPrimaryRange = useMemo(
+    () =>
+      resolveBacktestPrimaryRange({
+        preset: btDatePreset,
+        customFrom: btCustomFrom,
+        customTo: btCustomTo,
+        datasetMinDate: btDatasetMinDate,
+        datasetMaxDate: btDatasetMaxDate,
+        lang,
+      }),
+    [btDatePreset, btCustomFrom, btCustomTo, btDatasetMinDate, btDatasetMaxDate, lang],
+  );
+
+  const btDateFilteredTrades = useMemo(() => {
+    if (btDatePreset === 'ALL') return dashboardPortfolioBacktest;
+    if (!btPrimaryRange.isValid) return [];
+    const from = btPrimaryRange.from;
+    const to = btPrimaryRange.to;
+    return dashboardPortfolioBacktest.filter((tr) => {
+      if (!isValidIsoDate(tr.date)) return false;
+      if (from && tr.date < from) return false;
+      if (to && tr.date > to) return false;
+      return true;
+    });
+  }, [btDatePreset, btPrimaryRange, dashboardPortfolioBacktest]);
+
+  const btDateFilteredStats = useMemo(
+    () => calculatePerformanceStats(btDateFilteredTrades),
+    [btDateFilteredTrades],
+  );
+
+  const btPrimaryWeeks = useMemo(() => {
+    if (btDatePreset === 'ALL') return btDateFilteredStats.calendarWeeksCount;
+    if (!btPrimaryRange.isValid) return 0;
+    const spanWeeks = computeSpanCalendarWeeks(btPrimaryRange.from, btPrimaryRange.to);
+    return spanWeeks > 0 ? spanWeeks : btDateFilteredStats.calendarWeeksCount;
+  }, [btDatePreset, btPrimaryRange, btDateFilteredStats.calendarWeeksCount]);
+
+  const btPrimaryAvgExecPerWk =
+    btPrimaryWeeks > 0
+      ? roundTo(btDateFilteredStats.executedTradesCount / btPrimaryWeeks, 2)
+      : 0;
+  const btPrimaryAvgTotalPerWk =
+    btPrimaryWeeks > 0
+      ? roundTo(btDateFilteredStats.totalTrades / btPrimaryWeeks, 2)
+      : 0;
+
+  const btCompareRange = useMemo(
+    () =>
+      resolveBacktestCompareRange({
+        enabled: btCompareEnabled,
+        mode: btCompareMode,
+        primaryPreset: btDatePreset,
+        primaryRange: btPrimaryRange,
+        customFrom: btCompareFrom,
+        customTo: btCompareTo,
+        lang,
+      }),
+    [
+      btCompareEnabled,
+      btCompareMode,
+      btDatePreset,
+      btPrimaryRange,
+      btCompareFrom,
+      btCompareTo,
+      lang,
+    ],
+  );
+
+  const btCompareTrades = useMemo(() => {
+    if (!btCompareEnabled || !btCompareRange?.isValid) return [];
+    const from = btCompareRange.from;
+    const to = btCompareRange.to;
+    return dashboardPortfolioBacktest.filter((tr) => {
+      if (!isValidIsoDate(tr.date)) return false;
+      if (from && tr.date < from) return false;
+      if (to && tr.date > to) return false;
+      return true;
+    });
+  }, [btCompareEnabled, btCompareRange, dashboardPortfolioBacktest]);
+
+  const btCompareStats = useMemo(
+    () => calculatePerformanceStats(btCompareTrades),
+    [btCompareTrades],
+  );
+
+  const btCompareWeeks = useMemo(() => {
+    if (!btCompareEnabled || !btCompareRange?.isValid) return 0;
+    const spanWeeks = computeSpanCalendarWeeks(btCompareRange.from, btCompareRange.to);
+    return spanWeeks > 0 ? spanWeeks : btCompareStats.calendarWeeksCount;
+  }, [btCompareEnabled, btCompareRange, btCompareStats.calendarWeeksCount]);
+
+  const btCompareAvgExecPerWk =
+    btCompareWeeks > 0
+      ? roundTo(btCompareStats.executedTradesCount / btCompareWeeks, 2)
+      : 0;
+
+  const btCompareReady = Boolean(btCompareEnabled && btCompareRange?.isValid);
+
   const backtestTableTrades = useMemo(() => {
-    const base = applySearchAndSubFilters(dashboardPortfolioBacktest, 'backtest');
+    const base = applySearchAndSubFilters(btDateFilteredTrades, 'backtest');
     if (focusedMistakeFilter?.category !== 'backtest') return base;
     const byDateInPortfolio = base.filter(
       (tr) => tr.date === focusedMistakeFilter.date,
@@ -2733,7 +2862,7 @@ export function App() {
     );
   }, [
     applySearchAndSubFilters,
-    dashboardPortfolioBacktest,
+    btDateFilteredTrades,
     focusedMistakeFilter,
     backtestTrades,
   ]);
@@ -4843,6 +4972,68 @@ export function App() {
               </p>
             </div>
 
+            <BacktestDateRangeBar
+              lang={lang}
+              preset={btDatePreset}
+              onPresetChange={(next) => {
+                setBtDatePreset(next);
+                if (next === 'CUSTOM' && !btCustomFrom && btDatasetMinDate) {
+                  setBtCustomFrom(btDatasetMinDate);
+                }
+                if (next === 'CUSTOM' && !btCustomTo && btDatasetMaxDate) {
+                  setBtCustomTo(btDatasetMaxDate);
+                }
+              }}
+              customFrom={btCustomFrom}
+              customTo={btCustomTo}
+              onCustomFromChange={setBtCustomFrom}
+              onCustomToChange={setBtCustomTo}
+              primaryRange={btPrimaryRange}
+              primaryWeeks={btPrimaryWeeks}
+              compareEnabled={btCompareEnabled}
+              onToggleCompare={() => {
+                setBtCompareEnabled((prev) => {
+                  const next = !prev;
+                  if (next && btDatePreset === 'ALL') {
+                    setBtCompareMode('custom');
+                  }
+                  return next;
+                });
+              }}
+              compareMode={btCompareMode}
+              onCompareModeChange={setBtCompareMode}
+              compareFrom={btCompareFrom}
+              compareTo={btCompareTo}
+              onCompareFromChange={setBtCompareFrom}
+              onCompareToChange={setBtCompareTo}
+              compareRange={btCompareRange}
+              compareWeeks={btCompareWeeks}
+              datasetMaxDate={btDatasetMaxDate}
+            />
+
+            {btCompareReady && btPrimaryRange.isValid && btCompareRange ? (
+              <div className="flex flex-wrap items-center justify-between gap-2 px-0.5 font-mono text-[11px] tabular-nums">
+                <span className="inline-flex items-center gap-1.5 text-sky-300">
+                  <span className="h-2 w-2 rounded-full bg-sky-400" />
+                  <span>
+                    {lang === 'en' ? 'Period A' : lang === 'es' ? 'Periodo A' : 'Periodo A'}:{' '}
+                    {btPrimaryRange.from ?? '—'} → {btPrimaryRange.to ?? '—'} (
+                    {btDateFilteredStats.totalTrades}{' '}
+                    {lang === 'en' ? 'trades' : 'trade'})
+                  </span>
+                </span>
+                <span className="inline-flex items-center gap-1.5 text-amber-300">
+                  <span className="h-2 w-2 rounded-full bg-amber-400" />
+                  <span>
+                    {lang === 'en' ? 'Period B' : lang === 'es' ? 'Periodo B' : 'Periodo B'}:{' '}
+                    {btCompareRange.from ?? '—'} → {btCompareRange.to ?? '—'} (
+                    {btCompareStats.totalTrades}{' '}
+                    {lang === 'en' ? 'trades' : 'trade'})
+                  </span>
+                </span>
+              </div>
+            ) : null}
+
             <div className="grid grid-cols-2 gap-4 md:grid-cols-3 xl:grid-cols-6">
               {/* 1. Trade Totali */}
               <div className="rounded-lg border border-[#1E2634] bg-[#121721] p-4 shadow-sm">
@@ -4860,21 +5051,40 @@ export function App() {
                   />
                 </div>
                 <div className="mt-2 font-mono text-xl font-bold text-slate-100 tabular-nums xl:text-2xl">
-                  {backtestStats.totalTrades}
+                  {btDateFilteredStats.totalTrades}
                 </div>
                 <div className="mt-1.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 font-mono text-[11px] text-slate-400 tabular-nums">
-                  <span>{backtestStats.wins} TP</span>
+                  <span>{btDateFilteredStats.wins} TP</span>
                   <span>·</span>
-                  <span className="text-cyan-300">{backtestStats.partials} PARZ</span>
+                  <span className="text-cyan-300">{btDateFilteredStats.partials} PARZ</span>
                   <span>·</span>
-                  <span>{backtestStats.losses} SL</span>
+                  <span>{btDateFilteredStats.losses} SL</span>
                   <span>·</span>
-                  <span>{backtestStats.breakevens} BE</span>
+                  <span>{btDateFilteredStats.breakevens} BE</span>
                   <span>·</span>
                   <span className="rounded bg-slate-800/80 px-1.5 py-0.5 text-slate-300">
-                    {backtestStats.unfilled} UF
+                    {btDateFilteredStats.unfilled} UF
                   </span>
                 </div>
+                {btCompareReady ? (() => {
+                  const delta = btDateFilteredStats.totalTrades - btCompareStats.totalTrades;
+                  return (
+                    <div className="mt-2 flex items-center justify-between gap-1 border-t border-[#1E2634] pt-1.5 font-mono text-[11px] tabular-nums">
+                      <span className="text-amber-300/90">B: {btCompareStats.totalTrades}</span>
+                      <span
+                        className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                          delta > 0
+                            ? 'bg-emerald-500/15 text-emerald-400'
+                            : delta < 0
+                              ? 'bg-rose-500/15 text-rose-400'
+                              : 'bg-slate-800 text-slate-400'
+                        }`}
+                      >
+                        Δ {delta > 0 ? `+${delta}` : delta}
+                      </span>
+                    </div>
+                  );
+                })() : null}
               </div>
 
               {/* 2. Win Rate % */}
@@ -4893,13 +5103,41 @@ export function App() {
                   />
                 </div>
                 <div className="mt-2 font-mono text-xl font-bold text-emerald-400 tabular-nums xl:text-2xl">
-                  {backtestStats.winRatePct.toFixed(1)}%
+                  {btDateFilteredStats.executedTradesCount > 0
+                    ? `${btDateFilteredStats.winRatePct.toFixed(1)}%`
+                    : '—'}
                 </div>
                 <div className="mt-1.5 font-mono text-[11px] text-slate-400 tabular-nums">
-                  {backtestStats.wins + backtestStats.winningPartials} /{' '}
-                  {backtestStats.executedTradesCount}{' '}
+                  {btDateFilteredStats.wins + btDateFilteredStats.winningPartials} /{' '}
+                  {btDateFilteredStats.executedTradesCount}{' '}
                   {lang === 'en' ? 'exec.' : lang === 'es' ? 'ejec.' : 'eseg.'}
                 </div>
+                {btCompareReady ? (() => {
+                  const hasA = btDateFilteredStats.executedTradesCount > 0;
+                  const hasB = btCompareStats.executedTradesCount > 0;
+                  const delta =
+                    hasA && hasB
+                      ? roundTo(btDateFilteredStats.winRatePct - btCompareStats.winRatePct, 1)
+                      : null;
+                  return (
+                    <div className="mt-2 flex items-center justify-between gap-1 border-t border-[#1E2634] pt-1.5 font-mono text-[11px] tabular-nums">
+                      <span className="text-amber-300/90">
+                        B: {hasB ? `${btCompareStats.winRatePct.toFixed(1)}%` : '—'}
+                      </span>
+                      <span
+                        className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                          delta === null || delta === 0
+                            ? 'bg-slate-800 text-slate-400'
+                            : delta > 0
+                              ? 'bg-emerald-500/15 text-emerald-400'
+                              : 'bg-rose-500/15 text-rose-400'
+                        }`}
+                      >
+                        Δ {delta === null ? '—' : `${delta > 0 ? '+' : ''}${delta.toFixed(1)}%`}
+                      </span>
+                    </div>
+                  );
+                })() : null}
               </div>
 
               {/* 3. R:R Medio */}
@@ -4919,28 +5157,72 @@ export function App() {
                 </div>
                 <div
                   className={`mt-2 font-mono text-xl font-bold tabular-nums xl:text-2xl ${
-                    backtestStats.payoffRatio === null || backtestStats.payoffRatio >= 1
-                      ? 'text-emerald-400'
-                      : backtestStats.payoffRatio > 0
-                        ? 'text-amber-300'
-                        : 'text-slate-100'
+                    btDateFilteredStats.executedTradesCount === 0
+                      ? 'text-slate-400'
+                      : btDateFilteredStats.payoffRatio === null ||
+                          btDateFilteredStats.payoffRatio >= 1
+                        ? 'text-emerald-400'
+                        : btDateFilteredStats.payoffRatio > 0
+                          ? 'text-amber-300'
+                          : 'text-slate-100'
                   }`}
                 >
-                  {backtestStats.payoffRatio === null
-                    ? 'Max'
-                    : `${backtestStats.payoffRatio.toFixed(2)} : 1`}
+                  {btDateFilteredStats.executedTradesCount === 0
+                    ? '—'
+                    : btDateFilteredStats.payoffRatio === null
+                      ? 'Max'
+                      : `${btDateFilteredStats.payoffRatio.toFixed(2)} : 1`}
                 </div>
                 <div className="mt-1.5 font-mono text-[11px] text-slate-400 tabular-nums">
                   {t.journal.netRR}:{' '}
                   <span
                     className={
-                      backtestStats.netR >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                      btDateFilteredStats.netR >= 0 ? 'text-emerald-400' : 'text-rose-400'
                     }
                   >
-                    {formatR(backtestStats.netR)}
+                    {formatR(btDateFilteredStats.netR)}
                   </span>{' '}
-                  · {formatPct(backtestStats.netReturnPct)}
+                  · {formatPct(btDateFilteredStats.netReturnPct)}
                 </div>
+                {btCompareReady ? (() => {
+                  const aVal =
+                    btDateFilteredStats.executedTradesCount > 0
+                      ? btDateFilteredStats.payoffRatio
+                      : 0;
+                  const bVal =
+                    btCompareStats.executedTradesCount > 0
+                      ? btCompareStats.payoffRatio
+                      : 0;
+                  const canDiff =
+                    btDateFilteredStats.executedTradesCount > 0 &&
+                    btCompareStats.executedTradesCount > 0 &&
+                    aVal !== null &&
+                    bVal !== null;
+                  const delta = canDiff ? roundTo(aVal - bVal, 2) : null;
+                  return (
+                    <div className="mt-2 flex items-center justify-between gap-1 border-t border-[#1E2634] pt-1.5 font-mono text-[11px] tabular-nums">
+                      <span className="text-amber-300/90">
+                        B:{' '}
+                        {btCompareStats.executedTradesCount === 0
+                          ? '—'
+                          : btCompareStats.payoffRatio === null
+                            ? 'Max'
+                            : `${btCompareStats.payoffRatio.toFixed(2)}`}
+                      </span>
+                      <span
+                        className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                          delta === null || delta === 0
+                            ? 'bg-slate-800 text-slate-400'
+                            : delta > 0
+                              ? 'bg-emerald-500/15 text-emerald-400'
+                              : 'bg-rose-500/15 text-rose-400'
+                        }`}
+                      >
+                        Δ {delta === null ? '—' : `${delta > 0 ? '+' : ''}${delta.toFixed(2)}`}
+                      </span>
+                    </div>
+                  );
+                })() : null}
               </div>
 
               {/* 4. Profit Factor */}
@@ -4960,22 +5242,59 @@ export function App() {
                 </div>
                 <div
                   className={`mt-2 font-mono text-xl font-bold tabular-nums xl:text-2xl ${
-                    backtestStats.profitFactorInfinite || backtestStats.profitFactor >= 1.5
-                      ? 'text-emerald-400'
-                      : backtestStats.profitFactor >= 1
-                        ? 'text-slate-100'
-                        : backtestStats.executedTradesCount > 0
-                          ? 'text-rose-400'
-                          : 'text-slate-100'
+                    btDateFilteredStats.executedTradesCount === 0
+                      ? 'text-slate-400'
+                      : btDateFilteredStats.profitFactorInfinite ||
+                          btDateFilteredStats.profitFactor >= 1.5
+                        ? 'text-emerald-400'
+                        : btDateFilteredStats.profitFactor >= 1
+                          ? 'text-slate-100'
+                          : 'text-rose-400'
                   }`}
                 >
-                  {backtestStats.profitFactorInfinite
-                    ? 'Max'
-                    : backtestStats.profitFactor.toFixed(2)}
+                  {btDateFilteredStats.executedTradesCount === 0
+                    ? '—'
+                    : btDateFilteredStats.profitFactorInfinite
+                      ? 'Max'
+                      : btDateFilteredStats.profitFactor.toFixed(2)}
                 </div>
                 <div className="mt-1.5 font-mono text-[11px] text-slate-400 tabular-nums">
-                  +{backtestStats.grossWinR.toFixed(2)} R / -{backtestStats.grossLossR.toFixed(2)} R
+                  +{btDateFilteredStats.grossWinR.toFixed(2)} R / -
+                  {btDateFilteredStats.grossLossR.toFixed(2)} R
                 </div>
+                {btCompareReady ? (() => {
+                  const canDiff =
+                    btDateFilteredStats.executedTradesCount > 0 &&
+                    btCompareStats.executedTradesCount > 0 &&
+                    !btDateFilteredStats.profitFactorInfinite &&
+                    !btCompareStats.profitFactorInfinite;
+                  const delta = canDiff
+                    ? roundTo(btDateFilteredStats.profitFactor - btCompareStats.profitFactor, 2)
+                    : null;
+                  return (
+                    <div className="mt-2 flex items-center justify-between gap-1 border-t border-[#1E2634] pt-1.5 font-mono text-[11px] tabular-nums">
+                      <span className="text-amber-300/90">
+                        B:{' '}
+                        {btCompareStats.executedTradesCount === 0
+                          ? '—'
+                          : btCompareStats.profitFactorInfinite
+                            ? 'Max'
+                            : btCompareStats.profitFactor.toFixed(2)}
+                      </span>
+                      <span
+                        className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                          delta === null || delta === 0
+                            ? 'bg-slate-800 text-slate-400'
+                            : delta > 0
+                              ? 'bg-emerald-500/15 text-emerald-400'
+                              : 'bg-rose-500/15 text-rose-400'
+                        }`}
+                      >
+                        Δ {delta === null ? '—' : `${delta > 0 ? '+' : ''}${delta.toFixed(2)}`}
+                      </span>
+                    </div>
+                  );
+                })() : null}
               </div>
 
               {/* 5. Expectancy (Avg R) */}
@@ -4995,31 +5314,64 @@ export function App() {
                     />
                   </span>
                   <span className="font-mono text-[10px] text-slate-400 tabular-nums">
-                    {backtestStats.executedTradesCount}{' '}
+                    {btDateFilteredStats.executedTradesCount}{' '}
                     {lang === 'en' ? 'exec.' : lang === 'es' ? 'ejec.' : 'eseg.'}
                   </span>
                 </div>
                 <div
                   className={`mt-2 font-mono text-xl font-bold tabular-nums xl:text-2xl ${
-                    backtestStats.avgRExcludingUf > 0
-                      ? 'text-emerald-400'
-                      : backtestStats.avgRExcludingUf < 0
-                        ? 'text-rose-400'
-                        : 'text-slate-100'
+                    btDateFilteredStats.executedTradesCount === 0
+                      ? 'text-slate-400'
+                      : btDateFilteredStats.avgRExcludingUf > 0
+                        ? 'text-emerald-400'
+                        : btDateFilteredStats.avgRExcludingUf < 0
+                          ? 'text-rose-400'
+                          : 'text-slate-100'
                   }`}
                 >
-                  {formatR(backtestStats.avgRExcludingUf)}
+                  {btDateFilteredStats.executedTradesCount > 0
+                    ? formatR(btDateFilteredStats.avgRExcludingUf)
+                    : '—'}
                 </div>
                 <div className="mt-1.5 font-mono text-[11px] text-slate-300 tabular-nums">
                   {lang === 'en'
-                    ? `Incl. UF: ${formatR(backtestStats.expectancyR)} · ${backtestStats.unfilled} UF excl.`
+                    ? `Incl. UF: ${formatR(btDateFilteredStats.expectancyR)} · ${btDateFilteredStats.unfilled} UF excl.`
                     : lang === 'es'
-                      ? `Incl. UF: ${formatR(backtestStats.expectancyR)} · ${backtestStats.unfilled} UF excl.`
-                      : `Incl. UF: ${formatR(backtestStats.expectancyR)} · ${backtestStats.unfilled} UF escl.`}
+                      ? `Incl. UF: ${formatR(btDateFilteredStats.expectancyR)} · ${btDateFilteredStats.unfilled} UF excl.`
+                      : `Incl. UF: ${formatR(btDateFilteredStats.expectancyR)} · ${btDateFilteredStats.unfilled} UF escl.`}
                 </div>
                 <div className="mt-1 font-mono text-[11px] text-rose-400 tabular-nums">
-                  Max DD: -{backtestStats.maxDrawdownR.toFixed(2)} R
+                  Max DD: -{btDateFilteredStats.maxDrawdownR.toFixed(2)} R
                 </div>
+                {btCompareReady ? (() => {
+                  const hasA = btDateFilteredStats.executedTradesCount > 0;
+                  const hasB = btCompareStats.executedTradesCount > 0;
+                  const delta =
+                    hasA && hasB
+                      ? roundTo(
+                          btDateFilteredStats.avgRExcludingUf - btCompareStats.avgRExcludingUf,
+                          2,
+                        )
+                      : null;
+                  return (
+                    <div className="mt-2 flex items-center justify-between gap-1 border-t border-emerald-500/20 pt-1.5 font-mono text-[11px] tabular-nums">
+                      <span className="text-amber-300/90">
+                        B: {hasB ? formatR(btCompareStats.avgRExcludingUf) : '—'}
+                      </span>
+                      <span
+                        className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                          delta === null || delta === 0
+                            ? 'bg-slate-800 text-slate-400'
+                            : delta > 0
+                              ? 'bg-emerald-500/15 text-emerald-400'
+                              : 'bg-rose-500/15 text-rose-400'
+                        }`}
+                      >
+                        Δ {delta === null ? '—' : formatR(delta)}
+                      </span>
+                    </div>
+                  );
+                })() : null}
               </div>
 
               {/* 6. Trade / Settimana */}
@@ -5036,22 +5388,46 @@ export function App() {
                     align="right"
                     text={
                       lang === 'en'
-                        ? 'Average executed trades per calendar week (Mon–Sun) from earliest to latest date in the filtered dataset (minimum 1 week). "Incl. UF" includes unfilled orders.'
+                        ? 'Average executed trades per calendar week (Mon–Sun) across the selected period span (minimum 1 week). "Incl. UF" includes unfilled orders.'
                         : lang === 'es'
-                          ? 'Promedio de trades ejecutados por semana calendario (Lun–Dom) desde la primera hasta la última fecha filtrada (mínimo 1 sem.).'
-                          : 'Media di trade eseguiti per settimana di calendario (Lun–Dom) dalla prima all’ultima data del dataset filtrato (minimo 1 sett.). "Incl. UF" include i non fillati.'
+                          ? 'Promedio de trades ejecutados por semana calendario (Lun–Dom) en el periodo seleccionado (mínimo 1 sem.).'
+                          : 'Media di trade eseguiti per settimana di calendario (Lun–Dom) sull’arco del periodo selezionato (minimo 1 sett.). "Incl. UF" include i non fillati.'
                     }
                   />
                 </div>
                 <div className="mt-2 font-mono text-xl font-bold text-slate-100 tabular-nums xl:text-2xl">
-                  {backtestStats.avgExecutedTradesPerWeek.toFixed(2)} /{' '}
-                  {lang === 'en' ? 'wk' : lang === 'es' ? 'sem.' : 'sett.'}
+                  {btPrimaryWeeks > 0
+                    ? `${btPrimaryAvgExecPerWk.toFixed(2)} / ${lang === 'en' ? 'wk' : lang === 'es' ? 'sem.' : 'sett.'}`
+                    : '—'}
                 </div>
                 <div className="mt-1.5 font-mono text-[11px] text-slate-400 tabular-nums">
-                  Incl. UF: {backtestStats.avgTotalTradesPerWeek.toFixed(2)} ·{' '}
-                  {backtestStats.calendarWeeksCount}{' '}
+                  Incl. UF: {btPrimaryAvgTotalPerWk.toFixed(2)} · {btPrimaryWeeks}{' '}
                   {lang === 'en' ? 'wks' : lang === 'es' ? 'sem.' : 'sett.'}
                 </div>
+                {btCompareReady ? (() => {
+                  const hasBoth = btPrimaryWeeks > 0 && btCompareWeeks > 0;
+                  const delta = hasBoth
+                    ? roundTo(btPrimaryAvgExecPerWk - btCompareAvgExecPerWk, 2)
+                    : null;
+                  return (
+                    <div className="mt-2 flex items-center justify-between gap-1 border-t border-[#1E2634] pt-1.5 font-mono text-[11px] tabular-nums">
+                      <span className="text-amber-300/90">
+                        B: {btCompareWeeks > 0 ? btCompareAvgExecPerWk.toFixed(2) : '—'}
+                      </span>
+                      <span
+                        className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                          delta === null || delta === 0
+                            ? 'bg-slate-800 text-slate-400'
+                            : delta > 0
+                              ? 'bg-emerald-500/15 text-emerald-400'
+                              : 'bg-rose-500/15 text-rose-400'
+                        }`}
+                      >
+                        Δ {delta === null ? '—' : `${delta > 0 ? '+' : ''}${delta.toFixed(2)}`}
+                      </span>
+                    </div>
+                  );
+                })() : null}
               </div>
             </div>
 
@@ -5062,12 +5438,12 @@ export function App() {
               primarySeries={{
                 label: t.nav.backtest,
                 color: '#10B981',
-                stats: backtestStats,
+                stats: btDateFilteredStats,
               }}
             />
 
             <WeekdayBreakdownCard
-              trades={dashboardPortfolioBacktest}
+              trades={btDateFilteredTrades}
               lang={lang}
               subtitle={
                 lang === 'en'
@@ -5082,10 +5458,10 @@ export function App() {
             <DrawdownChart
               subtitle={`Andamento sincronizzato dei ribassi dal picco di equity (Backtest — ${selectedSetup}${assetFilter !== 'ALL' ? ` · ${assetFilter}` : ''}).`}
               emptyMessage={t.journal.emptyBacktest}
-              stats={backtestStats}
+              stats={btDateFilteredStats}
             />
 
-            <InstitutionalMetricsPanel stats={backtestStats} lang={lang} />
+            <InstitutionalMetricsPanel stats={btDateFilteredStats} lang={lang} />
 
             <div className="space-y-3 rounded-lg border border-[#1E2634] bg-[#121721]/60 p-3.5">
               <SetupFilterBar
