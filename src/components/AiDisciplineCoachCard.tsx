@@ -1,12 +1,19 @@
 import { memo, useEffect, useMemo, useState } from 'react';
-import { ArrowUpRight, Sparkles } from 'lucide-react';
+import {
+  ArrowUpRight,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Sparkles,
+} from 'lucide-react';
 import type { Language, PerformanceStats, TradeRecord } from '../types/trading';
 import {
   computeDisciplineMetrics,
+  type DisciplineErrorEntry,
   type LastMistakeInfo,
   requestAiDisciplineCoachFeedback,
 } from '../utils/aiDisciplineCoach';
-import { formatDisplayDate, formatR } from '../utils/calculations';
+import { formatDisplayDate, formatR, roundTo, todayIsoDate } from '../utils/calculations';
 import { InfoTooltip } from './InfoTooltip';
 
 interface AiDisciplineCoachCardProps {
@@ -41,6 +48,13 @@ export const AiDisciplineCoachCard = memo(function AiDisciplineCoachCard({
   const [loading, setLoading] = useState(false);
   const [bullets, setBullets] = useState<string[]>([]);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [errorLogOpen, setErrorLogOpen] = useState(true);
+  const [errorLogScope, setErrorLogScope] = useState<'current_month' | 'all'>(
+    'current_month',
+  );
+  const [activeErrorBadgeKey, setActiveErrorBadgeKey] = useState<string | null>(
+    null,
+  );
 
   const metrics = useMemo(
     () =>
@@ -55,10 +69,169 @@ export const AiDisciplineCoachCard = memo(function AiDisciplineCoachCard({
     [liveTrades, backtestTrades, missedTrades, liveStats, backtestStats, liveStartDateByAsset],
   );
 
+  const currentMonthKey = useMemo(() => todayIsoDate().slice(0, 7), []);
+  const currentMonthLabel = useMemo(() => {
+    const [y, m] = currentMonthKey.split('-').map(Number);
+    const dt = new Date(Date.UTC(y, (m || 1) - 1, 1));
+    const locale = lang === 'en' ? 'en-GB' : lang === 'es' ? 'es-ES' : 'it-IT';
+    try {
+      const formatted = dt.toLocaleDateString(locale, {
+        month: 'long',
+        year: 'numeric',
+        timeZone: 'UTC',
+      });
+      return formatted.charAt(0).toUpperCase() + formatted.slice(1);
+    } catch {
+      return currentMonthKey;
+    }
+  }, [currentMonthKey, lang]);
+
+  const currentMonthErrors = useMemo(
+    () =>
+      metrics.errorLog.filter((entry) =>
+        entry.date.startsWith(currentMonthKey),
+      ),
+    [metrics.errorLog, currentMonthKey],
+  );
+
+  const displayedErrors =
+    errorLogScope === 'current_month' ? currentMonthErrors : metrics.errorLog;
+
+  const humanErrorSummary = useMemo(() => {
+    let netR = 0;
+    let negativeR = 0;
+    let positiveR = 0;
+    for (const entry of metrics.errorLog) {
+      netR = roundTo(netR + entry.rImpact, 2);
+      if (entry.rImpact < 0) negativeR = roundTo(negativeR + entry.rImpact, 2);
+      else if (entry.rImpact > 0) positiveR = roundTo(positiveR + entry.rImpact, 2);
+    }
+    return { netR, negativeR, positiveR };
+  }, [metrics.errorLog]);
+
+  interface ErrorBreakdownBadge {
+    key: string;
+    kind: DisciplineErrorEntry['kind'];
+    label: string;
+    count: number;
+    rTotal: number;
+    entries: DisciplineErrorEntry[];
+  }
+
+  const errorBreakdownBadges = useMemo<ErrorBreakdownBadge[]>(() => {
+    const groups = new Map<DisciplineErrorEntry['kind'], ErrorBreakdownBadge>();
+    const addToGroup = (
+      kind: DisciplineErrorEntry['kind'],
+      entry: DisciplineErrorEntry,
+    ) => {
+      const existing = groups.get(kind);
+      if (existing) {
+        existing.count += 1;
+        existing.rTotal = roundTo(existing.rTotal + entry.rImpact, 2);
+        existing.entries.push(entry);
+      } else {
+        groups.set(kind, {
+          key: kind,
+          kind,
+          label: '',
+          count: 1,
+          rTotal: roundTo(entry.rImpact, 2),
+          entries: [entry],
+        });
+      }
+    };
+
+    for (const entry of metrics.errorLog) {
+      if (
+        entry.kind === 'missed' ||
+        entry.kind === 'discrepancy' ||
+        entry.kind === 'extra'
+      ) {
+        addToGroup(entry.kind, entry);
+      } else {
+        addToGroup('note_error', entry);
+      }
+    }
+
+    const order: DisciplineErrorEntry['kind'][] = [
+      'missed',
+      'discrepancy',
+      'extra',
+      'note_error',
+    ];
+
+    const labelsByLang: Record<
+      Language,
+      Record<DisciplineErrorEntry['kind'], string>
+    > = {
+      it: {
+        missed: 'Non Presi',
+        discrepancy: 'Discrepanze Esito',
+        extra: 'Extra',
+        note_error: 'Note / Altro',
+      },
+      en: {
+        missed: 'Missed',
+        discrepancy: 'Outcome Discrepancies',
+        extra: 'Extra',
+        note_error: 'Notes / Other',
+      },
+      es: {
+        missed: 'No Tomadas',
+        discrepancy: 'Discrepancias',
+        extra: 'Extra',
+        note_error: 'Notas / Otro',
+      },
+    };
+
+    const labels = labelsByLang[lang] ?? labelsByLang.it;
+
+    return order
+      .map((kind) => groups.get(kind))
+      .filter((g): g is ErrorBreakdownBadge => Boolean(g && g.count > 0))
+      .map((g) => ({
+        ...g,
+        label: `${g.count} ${labels[g.kind]} (${formatR(g.rTotal)})`,
+      }));
+  }, [metrics.errorLog, lang]);
+
+  const highlightedErrorIdSet = useMemo(() => {
+    if (!activeErrorBadgeKey) return new Set<string>();
+    const found = errorBreakdownBadges.find((b) => b.key === activeErrorBadgeKey);
+    if (!found) return new Set<string>();
+    return new Set(found.entries.map((e) => `${e.category}_${e.id}_${e.kind}`));
+  }, [activeErrorBadgeKey, errorBreakdownBadges]);
+
+  const handleToggleBreakdownBadge = (badge: ErrorBreakdownBadge) => {
+    if (activeErrorBadgeKey === badge.key) {
+      setActiveErrorBadgeKey(null);
+      return;
+    }
+    setActiveErrorBadgeKey(badge.key);
+    setErrorLogOpen(true);
+    const hasOutsideCurrentMonth = badge.entries.some(
+      (entry) => !entry.date.startsWith(currentMonthKey),
+    );
+    if (hasOutsideCurrentMonth) {
+      setErrorLogScope('all');
+    }
+  };
+
+  const getErrorBadgeClasses = (kind: DisciplineErrorEntry['kind']): string => {
+    if (kind === 'discrepancy') {
+      return 'border-amber-500/40 bg-amber-500/15 text-amber-200';
+    }
+    if (kind === 'missed') {
+      return 'border-sky-500/40 bg-sky-500/15 text-sky-200';
+    }
+    return 'border-rose-500/40 bg-rose-500/15 text-rose-200';
+  };
+
   const scopeKey = `${assetFilter}|${selectedSetup}|${rangeMode}|${backtestTrades.length}|${liveTrades.length}|${missedTrades.length}`;
   useEffect(() => {
     setBullets([]);
     setErrorMessage(null);
+    setActiveErrorBadgeKey(null);
   }, [scopeKey]);
 
   const handleAnalyzeWithAi = async () => {
@@ -272,25 +445,90 @@ export const AiDisciplineCoachCard = memo(function AiDisciplineCoachCard({
 
       {metrics.hasData ? (
         <div className="mt-4 grid grid-cols-1 gap-3 border-t border-[#1E2634] pt-3.5 sm:grid-cols-2">
-          <div className="flex items-center justify-between gap-3 rounded-md border border-[#1E2634] bg-[#0B0E14] px-3.5 py-2.5 text-xs">
-            <div>
+          <div className="flex flex-col gap-2.5 rounded-md border border-[#1E2634] bg-[#0B0E14] px-3.5 py-2.5 text-xs sm:flex-row sm:items-center sm:justify-between">
+            <div className="min-w-0 flex-1">
               <div className="font-semibold text-rose-300">
                 Human Error (Discipline Penalty)
               </div>
-              <div className="mt-0.5 text-[11px] text-slate-400">
-                {lang === 'en'
-                  ? 'Distraction, late placement, early manual exit, or error tag'
-                  : 'Distrazione, ritardo, chiusura anticipata o fuori piano'}
-              </div>
+              {errorBreakdownBadges.length > 0 ? (
+                <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                  {errorBreakdownBadges.map((badge) => {
+                    const isActive = activeErrorBadgeKey === badge.key;
+                    return (
+                      <button
+                        key={badge.key}
+                        type="button"
+                        aria-pressed={isActive}
+                        onClick={() => handleToggleBreakdownBadge(badge)}
+                        className={`inline-flex items-center rounded border px-2 py-0.5 font-mono text-[10px] font-semibold transition-all whitespace-nowrap cursor-pointer ${getErrorBadgeClasses(
+                          badge.kind,
+                        )} ${
+                          isActive
+                            ? 'ring-1 ring-white/70 brightness-110'
+                            : 'hover:brightness-115'
+                        }`}
+                      >
+                        {badge.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="mt-0.5 text-[11px] text-slate-400">
+                  {lang === 'en'
+                    ? 'No discipline errors detected'
+                    : lang === 'es'
+                      ? 'Sin errores de disciplina detectados'
+                      : 'Nessun errore disciplinare rilevato'}
+                </div>
+              )}
             </div>
-            <div className="text-right font-mono tabular-nums whitespace-nowrap">
+            <div className="text-left font-mono tabular-nums whitespace-nowrap shrink-0 sm:text-right">
               <div className="font-bold text-rose-300">
-                {metrics.unforcedErrorsCount}{' '}
-                {metrics.unforcedErrorsCount === 1 ? 'trade' : 'trade'}
+                {metrics.unforcedErrorsCount} trade
               </div>
-              <div className="text-[11px] text-slate-400">
-                {formatR(metrics.humanErrorNetR)}
+              <div
+                className={`mt-0.5 text-[11px] font-semibold ${
+                  humanErrorSummary.netR > 0
+                    ? 'text-emerald-400'
+                    : humanErrorSummary.netR < 0
+                      ? 'text-rose-400'
+                      : 'text-slate-400'
+                }`}
+              >
+                {formatR(humanErrorSummary.netR)}{' '}
+                {lang === 'en' ? 'net' : lang === 'es' ? 'neto' : 'netto'}
               </div>
+              {metrics.errorLog.length > 0 &&
+              (humanErrorSummary.negativeR < 0 ||
+                humanErrorSummary.positiveR > 0) ? (
+                <div className="mt-0.5 text-[10px] text-slate-400">
+                  {humanErrorSummary.negativeR < 0 ? (
+                    <span className="text-rose-300/90">
+                      {formatR(humanErrorSummary.negativeR)}{' '}
+                      {lang === 'en'
+                        ? 'missed'
+                        : lang === 'es'
+                          ? 'perdidos'
+                          : 'mancati'}
+                    </span>
+                  ) : null}
+                  {humanErrorSummary.negativeR < 0 &&
+                  humanErrorSummary.positiveR > 0 ? (
+                    <span className="mx-1 text-slate-600">|</span>
+                  ) : null}
+                  {humanErrorSummary.positiveR > 0 ? (
+                    <span className="text-emerald-300/90">
+                      {formatR(humanErrorSummary.positiveR)}{' '}
+                      {lang === 'en'
+                        ? 'saved'
+                        : lang === 'es'
+                          ? 'ahorrados'
+                          : 'risparmiati'}
+                    </span>
+                  ) : null}
+                </div>
+              ) : null}
             </div>
           </div>
 
@@ -325,6 +563,221 @@ export const AiDisciplineCoachCard = memo(function AiDisciplineCoachCard({
               </div>
             </div>
           </div>
+        </div>
+      ) : null}
+
+      {metrics.hasData ? (
+        <div className="mt-3 rounded-md border border-[#1E2634] bg-[#0B0E14]">
+          <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5">
+            <button
+              type="button"
+              onClick={() => setErrorLogOpen((prev) => !prev)}
+              aria-expanded={errorLogOpen}
+              className="inline-flex items-center gap-2 text-left text-xs font-semibold text-slate-200 hover:text-white"
+            >
+              <span>
+                {lang === 'en'
+                  ? `Errors Log · ${errorLogScope === 'current_month' ? currentMonthLabel : 'All History'}`
+                  : lang === 'es'
+                    ? `Registro de Errores · ${errorLogScope === 'current_month' ? currentMonthLabel : 'Todo el Historial'}`
+                    : `Registro Errori · ${errorLogScope === 'current_month' ? currentMonthLabel : 'Tutto lo Storico'}`}
+              </span>
+              <span
+                className={`rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums ${
+                  displayedErrors.length > 0
+                    ? 'border-rose-500/40 bg-rose-500/15 text-rose-300'
+                    : 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                }`}
+              >
+                {displayedErrors.length}
+              </span>
+              {errorLogOpen ? (
+                <ChevronUp className="h-3.5 w-3.5 text-slate-400" />
+              ) : (
+                <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
+              )}
+            </button>
+
+            {metrics.errorLog.length > 0 ? (
+              <div
+                role="group"
+                aria-label={
+                  lang === 'en'
+                    ? 'Error log scope'
+                    : lang === 'es'
+                      ? 'Alcance del registro de errores'
+                      : 'Periodo registro errori'
+                }
+                className="inline-flex items-center rounded border border-[#263042] bg-[#121721] p-0.5 text-[11px]"
+              >
+                <button
+                  type="button"
+                  aria-pressed={errorLogScope === 'current_month'}
+                  onClick={() => {
+                    setErrorLogScope('current_month');
+                    setErrorLogOpen(true);
+                  }}
+                  className={`rounded px-2 py-0.5 font-medium transition-colors whitespace-nowrap ${
+                    errorLogScope === 'current_month'
+                      ? 'bg-sky-500/20 text-sky-200'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  {lang === 'en'
+                    ? `Current Month (${currentMonthErrors.length})`
+                    : lang === 'es'
+                      ? `Mes Actual (${currentMonthErrors.length})`
+                      : `Mese Corrente (${currentMonthErrors.length})`}
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={errorLogScope === 'all'}
+                  onClick={() => {
+                    setErrorLogScope('all');
+                    setErrorLogOpen(true);
+                  }}
+                  className={`rounded px-2 py-0.5 font-medium transition-colors whitespace-nowrap ${
+                    errorLogScope === 'all'
+                      ? 'bg-sky-500/20 text-sky-200'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  {lang === 'en'
+                    ? `All (${metrics.errorLog.length})`
+                    : lang === 'es'
+                      ? `Todos (${metrics.errorLog.length})`
+                      : `Tutti (${metrics.errorLog.length})`}
+                </button>
+              </div>
+            ) : null}
+          </div>
+
+          {errorLogOpen ? (
+            <div className="border-t border-[#1E2634] px-3.5 py-2.5">
+              {displayedErrors.length === 0 ? (
+                <div className="inline-flex items-center gap-2 rounded border border-emerald-500/30 bg-emerald-500/10 px-3 py-1.5 text-xs font-medium text-emerald-300">
+                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                  <span>
+                    {errorLogScope === 'current_month'
+                      ? lang === 'en'
+                        ? 'No errors detected in the current month'
+                        : lang === 'es'
+                          ? 'Sin errores detectados en el mes actual'
+                          : 'Nessun errore rilevato nel mese corrente'
+                      : lang === 'en'
+                        ? 'No errors detected'
+                        : lang === 'es'
+                          ? 'Sin errores detectados'
+                          : 'Nessun errore rilevato'}
+                  </span>
+                </div>
+              ) : (
+                <ul className="max-h-72 divide-y divide-[#1E2634] overflow-y-auto pr-1">
+                  {displayedErrors.map((entry) => {
+                    const rColor =
+                      entry.rImpact > 0
+                        ? 'text-emerald-400'
+                        : entry.rImpact < 0
+                          ? 'text-rose-400'
+                          : 'text-slate-300';
+                    const contextLabel =
+                      entry.rImpactContext === 'saved'
+                        ? lang === 'en'
+                          ? 'saved'
+                          : lang === 'es'
+                            ? 'ahorrado'
+                            : 'risparmiato'
+                        : entry.rImpactContext === 'missed'
+                          ? lang === 'en'
+                            ? 'missed'
+                            : lang === 'es'
+                              ? 'perdido'
+                              : 'mancato'
+                          : '';
+
+                    const rowKey = `${entry.category}_${entry.id}_${entry.kind}`;
+                    const isRowHighlighted = highlightedErrorIdSet.has(rowKey);
+
+                    return (
+                      <li
+                        key={rowKey}
+                        data-highlighted-error-row={isRowHighlighted ? 'true' : undefined}
+                        className={`flex flex-wrap items-center justify-between gap-2.5 px-1.5 py-2 text-xs transition-colors ${
+                          isRowHighlighted
+                            ? 'rounded bg-amber-500/10 shadow-[inset_3px_0_0_#fbbf24]'
+                            : ''
+                        }`}
+                      >
+                        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+                          <span className="font-mono text-[11px] text-slate-300 tabular-nums whitespace-nowrap">
+                            {formatDisplayDate(entry.date)}
+                            {entry.entryTime ? (
+                              <span className="ml-1 text-slate-500">
+                                {entry.entryTime}
+                              </span>
+                            ) : null}
+                          </span>
+                          <span className="font-mono text-[11px] font-semibold text-slate-100 whitespace-nowrap">
+                            {entry.asset}
+                            {entry.setup ? (
+                              <span className="ml-1 font-normal text-slate-400">
+                                / {entry.setup}
+                              </span>
+                            ) : null}
+                          </span>
+                          <span
+                            className={`rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold whitespace-nowrap ${getErrorBadgeClasses(entry.kind)}`}
+                          >
+                            {entry.badgeLabel}
+                          </span>
+                          {entry.note ? (
+                            <span
+                              title={entry.note}
+                              className="min-w-0 max-w-xs truncate text-[11px] text-slate-400"
+                            >
+                              “{entry.note}”
+                            </span>
+                          ) : null}
+                        </div>
+
+                        <div className="flex items-center gap-2 font-mono text-[11px] tabular-nums whitespace-nowrap shrink-0">
+                          <span className={`font-semibold ${rColor}`}>
+                            {formatR(entry.rImpact)}
+                            {contextLabel ? (
+                              <span className="ml-1 font-normal text-slate-500">
+                                {contextLabel}
+                              </span>
+                            ) : null}
+                          </span>
+                          {onLastMistakeClick ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onLastMistakeClick({
+                                  date: entry.date,
+                                  category: entry.category,
+                                  primaryTradeId: entry.id,
+                                  tradeIds: [entry.id],
+                                })
+                              }
+                              aria-label={
+                                lang === 'en'
+                                  ? `Open ${entry.asset} on ${formatDisplayDate(entry.date)}`
+                                  : `Apri ${entry.asset} del ${formatDisplayDate(entry.date)}`
+                              }
+                              className="rounded border border-[#263042] p-0.5 text-slate-400 transition-colors hover:border-sky-500/50 hover:text-sky-300"
+                            >
+                              <ArrowUpRight className="h-3 w-3" />
+                            </button>
+                          ) : null}
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </div>
+          ) : null}
         </div>
       ) : null}
 

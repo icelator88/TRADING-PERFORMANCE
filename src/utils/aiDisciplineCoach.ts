@@ -1,5 +1,5 @@
 import type { PerformanceStats, TradeRecord } from '../types/trading';
-import { formatR, roundTo, sortTradesChronologically } from './calculations';
+import { formatR, formatShortDate, roundTo, sortTradesChronologically } from './calculations';
 
 export interface DisciplinePatternTag {
   label: string;
@@ -11,6 +11,27 @@ export interface LastMistakeInfo {
   category: 'live' | 'missed' | 'backtest';
   tradeIds: string[];
   primaryTradeId: string;
+}
+
+export type DisciplineErrorKind =
+  | 'discrepancy'
+  | 'missed'
+  | 'extra'
+  | 'note_error';
+
+export interface DisciplineErrorEntry {
+  id: string;
+  date: string;
+  entryTime: string;
+  category: 'live' | 'missed' | 'backtest';
+  asset: string;
+  setup: string;
+  kind: DisciplineErrorKind;
+  badgeLabel: string;
+  rImpact: number;
+  rImpactContext: 'saved' | 'missed' | 'realized';
+  detailLabel: string;
+  note: string;
 }
 
 export interface DisciplineMetrics {
@@ -27,12 +48,14 @@ export interface DisciplineMetrics {
   behavioralMissedCount: number;
   unplannedExtraCount: number;
   discrepancyCount: number;
+  discrepancyLabels: DisciplinePatternTag[];
   consciousSkipsExcludedCount: number;
   brokerVarianceCount: number;
   brokerVarianceNetR: number;
   brokerVarianceWins: number;
   brokerVarianceLosses: number;
   detectedTags: DisciplinePatternTag[];
+  errorLog: DisciplineErrorEntry[];
   lastMistake: LastMistakeInfo | null;
 }
 
@@ -172,6 +195,19 @@ function normSetup(setup: string | undefined): string {
 
 function normBias(bias: string | undefined): string {
   return (bias ?? '').trim().toUpperCase();
+}
+
+function shortOutcomeLabel(outcome: TradeRecord['outcome']): string {
+  switch (outcome) {
+    case 'STOP LOSS':
+      return 'SL';
+    case 'UNFILLED':
+      return 'UF';
+    case 'PARZIALE':
+      return 'PARZ';
+    default:
+      return outcome;
+  }
 }
 
 function parseMinutes(entryTime: string | undefined): number | null {
@@ -358,12 +394,14 @@ export function computeDisciplineMetrics(params: {
       behavioralMissedCount: 0,
       unplannedExtraCount: 0,
       discrepancyCount: 0,
+      discrepancyLabels: [],
       consciousSkipsExcludedCount: 0,
       brokerVarianceCount: 0,
       brokerVarianceNetR: 0,
       brokerVarianceWins: 0,
       brokerVarianceLosses: 0,
       detectedTags: [],
+      errorLog: [],
       lastMistake: null,
     };
   }
@@ -470,6 +508,10 @@ export function computeDisciplineMetrics(params: {
   const bumpTag = (label: string) => {
     tagCounts.set(label, (tagCounts.get(label) ?? 0) + 1);
   };
+  const discrepancyLabelCounts = new Map<string, number>();
+  const bumpDiscrepancyLabel = (label: string) => {
+    discrepancyLabelCounts.set(label, (discrepancyLabelCounts.get(label) ?? 0) + 1);
+  };
 
   interface EventEntry {
     id: string;
@@ -482,6 +524,7 @@ export function computeDisciplineMetrics(params: {
   }
 
   const events: EventEntry[] = [];
+  const errorLog: DisciplineErrorEntry[] = [];
   let noteDeviationsCount = 0;
   let behavioralMissedCount = 0;
   let unplannedExtraCount = 0;
@@ -514,6 +557,15 @@ export function computeDisciplineMetrics(params: {
 
   // 1) Evaluate matched Backtest <-> Journal Reale pairs
   matchedPairs.forEach(({ bt, live }) => {
+    const btNetR = Number.isFinite(bt.netR) ? bt.netR : 0;
+    const liveNetR = Number.isFinite(live.netR) ? live.netR : 0;
+    const rDiff = roundTo(liveNetR - btNetR, 2);
+    const btShort = shortOutcomeLabel(bt.outcome);
+    const liveShort = shortOutcomeLabel(live.outcome);
+    const biasMismatch = normBias(bt.bias) !== normBias(live.bias);
+    const outcomeMismatch = bt.outcome !== live.outcome;
+    const rMultipleMismatch = !outcomeMismatch && Math.abs(rDiff) >= 0.05;
+
     if (isExplicitHumanErrorTrade(live)) {
       explicitHumanErrorCount += 1;
       const pairTags = new Set<string>(['Human Error']);
@@ -522,17 +574,57 @@ export function computeDisciplineMetrics(params: {
       if (mistakeFlags.length > 0) noteDeviationsCount += 1;
       else discrepancyCount += 1;
 
-      if (normBias(bt.bias) !== normBias(live.bias)) {
+      let badgeLabel = 'Nota Errore';
+      let kind: DisciplineErrorKind = 'note_error';
+      if (biasMismatch) {
         pairTags.add('Direzione Errata');
-      } else if (bt.outcome !== live.outcome) {
-        pairTags.add(`Esito Diverso (${bt.outcome}→${live.outcome})`);
+        bumpDiscrepancyLabel(`Direzione Errata (BT ${bt.bias} vs Real ${live.bias})`);
+        badgeLabel = `Direzione Errata: BT ${bt.bias} vs Real ${live.bias}`;
+        kind = 'discrepancy';
+      } else if (outcomeMismatch) {
+        const desc = `BT ${btShort} vs Real ${liveShort}`;
+        pairTags.add(`Discrepanza Esito: ${desc}`);
+        bumpDiscrepancyLabel(desc);
+        badgeLabel = `Discrepanza Esito: ${desc}`;
+        kind = 'discrepancy';
+      } else if (rMultipleMismatch) {
+        const desc = `BT ${formatR(btNetR)} vs Real ${formatR(liveNetR)}`;
+        pairTags.add(`Discrepanza R: ${desc}`);
+        bumpDiscrepancyLabel(desc);
+        badgeLabel = `Discrepanza R: ${desc}`;
+        kind = 'discrepancy';
       }
 
+      const useDiff =
+        (biasMismatch || outcomeMismatch || rMultipleMismatch) &&
+        bt.outcome !== 'UNFILLED';
+      const rImpact = useDiff ? rDiff : roundTo(liveNetR, 2);
+      const rImpactContext: DisciplineErrorEntry['rImpactContext'] = useDiff
+        ? rDiff > 0
+          ? 'saved'
+          : 'missed'
+        : 'realized';
+
       pairTags.forEach(bumpTag);
-      humanErrorNetR = roundTo(
-        humanErrorNetR + (Number.isFinite(live.netR) ? live.netR : 0),
-        2,
-      );
+      humanErrorNetR = roundTo(humanErrorNetR + rImpact, 2);
+      errorLog.push({
+        id: live.id,
+        date: live.date,
+        entryTime: live.entryTime ?? '',
+        category: 'live',
+        asset: live.asset,
+        setup: live.setup || live.strategy || '',
+        kind,
+        badgeLabel,
+        rImpact,
+        rImpactContext,
+        detailLabel: biasMismatch
+          ? `${formatShortDate(live.date)} ${live.asset}: BT ${bt.bias} ${btShort} (${formatR(btNetR)}) vs Real ${live.bias} ${liveShort} (${formatR(liveNetR)})`
+          : outcomeMismatch || rMultipleMismatch
+            ? `${formatShortDate(live.date)} ${live.asset}: BT ${btShort} (${formatR(btNetR)}) vs Real ${liveShort} (${formatR(liveNetR)})`
+            : `${formatShortDate(live.date)} ${live.asset}: Real ${liveShort} (${formatR(liveNetR)})`,
+        note: (live.notes ?? '').trim() || (bt.notes ?? '').trim(),
+      });
       events.push({
         id: live.id,
         date: live.date,
@@ -579,28 +671,43 @@ export function computeDisciplineMetrics(params: {
 
     // PERMANENT RULE: Positive R deltas vs Backtest (including differing valid risk%) are NEVER errors.
     const isPositiveOutperformance =
-      normBias(bt.bias) === normBias(live.bias) &&
+      !biasMismatch &&
       bt.outcome !== 'UNFILLED' &&
-      bt.netR >= 0 &&
+      btNetR >= 0 &&
       (live.outcome === 'TP' || live.outcome === 'PARZIALE') &&
-      roundTo(live.netR - bt.netR, 2) > 0;
+      rDiff > 0;
 
     let hasDiscrepancy = false;
-    if (normBias(bt.bias) !== normBias(live.bias)) {
+    let badgeLabel = 'Nota Errore';
+    if (biasMismatch) {
       hasDiscrepancy = true;
       pairTags.add('Direzione Errata');
+      bumpDiscrepancyLabel(`Direzione Errata (BT ${bt.bias} vs Real ${live.bias})`);
+      badgeLabel = `Direzione Errata: BT ${bt.bias} vs Real ${live.bias}`;
     }
 
     if (!isPositiveOutperformance) {
-      if (bt.outcome === 'TP' && (live.outcome === 'STOP LOSS' || live.outcome === 'BE')) {
-        hasDiscrepancy = true;
-        pairTags.add('Esito Peggiore vs BT (TP→SL/BE)');
-      } else if (bt.outcome === 'BE' && live.outcome === 'STOP LOSS') {
-        hasDiscrepancy = true;
-        pairTags.add('Esito Peggiore vs BT (BE→SL)');
-      } else if (bt.outcome === 'UNFILLED' && live.outcome !== 'UNFILLED') {
+      if (bt.outcome === 'UNFILLED' && live.outcome !== 'UNFILLED') {
         hasDiscrepancy = true;
         pairTags.add('Trade Extra (BT Unfilled)');
+        bumpDiscrepancyLabel(`BT UF vs Real ${liveShort}`);
+        badgeLabel = `Discrepanza Esito: BT UF vs Real ${liveShort}`;
+      } else if (outcomeMismatch) {
+        hasDiscrepancy = true;
+        const desc = `BT ${btShort} vs Real ${liveShort}`;
+        pairTags.add(`Discrepanza Esito: ${desc}`);
+        bumpDiscrepancyLabel(desc);
+        if (!biasMismatch) {
+          badgeLabel = `Discrepanza Esito: ${desc}`;
+        }
+      } else if (rMultipleMismatch) {
+        hasDiscrepancy = true;
+        const desc = `BT ${formatR(btNetR)} vs Real ${formatR(liveNetR)}`;
+        pairTags.add(`Discrepanza R: ${desc}`);
+        bumpDiscrepancyLabel(desc);
+        if (!biasMismatch) {
+          badgeLabel = `Discrepanza R: ${desc}`;
+        }
       }
     }
 
@@ -610,10 +717,32 @@ export function computeDisciplineMetrics(params: {
 
     const isError = mistakeFlags.length > 0 || hasDiscrepancy;
     if (isError) {
-      humanErrorNetR = roundTo(
-        humanErrorNetR + (Number.isFinite(live.netR) ? live.netR : 0),
-        2,
-      );
+      const useDiff = hasDiscrepancy && bt.outcome !== 'UNFILLED';
+      const rImpact = useDiff ? rDiff : roundTo(liveNetR, 2);
+      const rImpactContext: DisciplineErrorEntry['rImpactContext'] = useDiff
+        ? rDiff > 0
+          ? 'saved'
+          : 'missed'
+        : 'realized';
+      humanErrorNetR = roundTo(humanErrorNetR + rImpact, 2);
+      errorLog.push({
+        id: live.id,
+        date: live.date,
+        entryTime: live.entryTime ?? '',
+        category: 'live',
+        asset: live.asset,
+        setup: live.setup || live.strategy || '',
+        kind: hasDiscrepancy ? 'discrepancy' : 'note_error',
+        badgeLabel: hasDiscrepancy ? badgeLabel : mistakeFlags[0] ?? 'Nota Errore',
+        rImpact,
+        rImpactContext,
+        detailLabel: hasDiscrepancy
+          ? biasMismatch
+            ? `${formatShortDate(live.date)} ${live.asset}: BT ${bt.bias} ${btShort} (${formatR(btNetR)}) vs Real ${live.bias} ${liveShort} (${formatR(liveNetR)})`
+            : `${formatShortDate(live.date)} ${live.asset}: BT ${btShort} (${formatR(btNetR)}) vs Real ${liveShort} (${formatR(liveNetR)})`
+          : `${formatShortDate(live.date)} ${live.asset}: Real ${liveShort} (${formatR(liveNetR)})`,
+        note: (live.notes ?? '').trim() || (bt.notes ?? '').trim(),
+      });
     }
     events.push({
       id: live.id,
@@ -643,10 +772,24 @@ export function computeDisciplineMetrics(params: {
         noteDeviationsCount += 1;
       }
       tradeTags.forEach(bumpTag);
-      humanErrorNetR = roundTo(
-        humanErrorNetR + (Number.isFinite(live.netR) ? live.netR : 0),
-        2,
-      );
+      const rImpact = roundTo(Number.isFinite(live.netR) ? live.netR : 0, 2);
+      humanErrorNetR = roundTo(humanErrorNetR + rImpact, 2);
+      errorLog.push({
+        id: live.id,
+        date: live.date,
+        entryTime: live.entryTime ?? '',
+        category: 'live',
+        asset: live.asset,
+        setup: live.setup || live.strategy || '',
+        kind: isExtraTrade ? 'extra' : 'note_error',
+        badgeLabel: isExtraTrade ? 'Extra Trade' : 'Nota Errore',
+        rImpact,
+        rImpactContext: 'realized',
+        detailLabel: isExtraTrade
+          ? `${formatShortDate(live.date)} ${live.asset}: Real ${shortOutcomeLabel(live.outcome)} (${formatR(rImpact)}) fuori BT`
+          : `${formatShortDate(live.date)} ${live.asset}: Real ${shortOutcomeLabel(live.outcome)} (${formatR(rImpact)})`,
+        note: (live.notes ?? '').trim(),
+      });
       events.push({
         id: live.id,
         date: live.date,
@@ -703,10 +846,26 @@ export function computeDisciplineMetrics(params: {
     tradeTags.forEach(bumpTag);
     const isError = isExtraTrade || mistakeFlags.length > 0;
     if (isError) {
-      humanErrorNetR = roundTo(
-        humanErrorNetR + (Number.isFinite(live.netR) ? live.netR : 0),
-        2,
-      );
+      const rImpact = roundTo(Number.isFinite(live.netR) ? live.netR : 0, 2);
+      humanErrorNetR = roundTo(humanErrorNetR + rImpact, 2);
+      errorLog.push({
+        id: live.id,
+        date: live.date,
+        entryTime: live.entryTime ?? '',
+        category: 'live',
+        asset: live.asset,
+        setup: live.setup || live.strategy || '',
+        kind: isExtraTrade ? 'extra' : 'note_error',
+        badgeLabel: isExtraTrade
+          ? 'Extra Trade'
+          : mistakeFlags[0] ?? 'Nota Errore',
+        rImpact,
+        rImpactContext: 'realized',
+        detailLabel: isExtraTrade
+          ? `${formatShortDate(live.date)} ${live.asset}: Real ${shortOutcomeLabel(live.outcome)} (${formatR(rImpact)}) fuori BT`
+          : `${formatShortDate(live.date)} ${live.asset}: Real ${shortOutcomeLabel(live.outcome)} (${formatR(rImpact)})`,
+        note: (live.notes ?? '').trim(),
+      });
     }
     events.push({
       id: live.id,
@@ -761,6 +920,24 @@ export function computeDisciplineMetrics(params: {
         const noteFlags = detectExplicitMistakeFlags(matchingMissed);
         noteFlags.forEach(bumpTag);
         if (noteFlags.length > 0) noteDeviationsCount += 1;
+        const btMissedImpact = roundTo(-(Number.isFinite(bt.netR) ? bt.netR : 0), 2);
+        errorLog.push({
+          id: matchingMissed.id,
+          date: matchingMissed.date,
+          entryTime: matchingMissed.entryTime ?? '',
+          category: 'missed',
+          asset: matchingMissed.asset || bt.asset,
+          setup: matchingMissed.setup || bt.setup || '',
+          kind: 'missed',
+          badgeLabel: 'Non Preso',
+          rImpact: btMissedImpact,
+          rImpactContext: btMissedImpact > 0 ? 'saved' : 'missed',
+          detailLabel: `${formatShortDate(bt.date)} ${matchingMissed.asset || bt.asset}: BT ${shortOutcomeLabel(bt.outcome)} (${formatR(bt.netR)}) non preso`,
+          note:
+            (matchingMissed.notes ?? '').trim() ||
+            (matchingMissed.missedReason ?? '').trim() ||
+            (bt.notes ?? '').trim(),
+        });
         events.push({
           id: matchingMissed.id,
           date: matchingMissed.date,
@@ -829,6 +1006,24 @@ export function computeDisciplineMetrics(params: {
         bumpTag('Setup BT Non Preso');
       }
 
+      const btMissedImpact = roundTo(-(Number.isFinite(bt.netR) ? bt.netR : 0), 2);
+      errorLog.push({
+        id: matchingMissed.id,
+        date: matchingMissed.date,
+        entryTime: matchingMissed.entryTime ?? '',
+        category: 'missed',
+        asset: matchingMissed.asset || bt.asset,
+        setup: matchingMissed.setup || bt.setup || '',
+        kind: 'missed',
+        badgeLabel: 'Non Preso',
+        rImpact: btMissedImpact,
+        rImpactContext: btMissedImpact > 0 ? 'saved' : 'missed',
+        detailLabel: `${formatShortDate(bt.date)} ${matchingMissed.asset || bt.asset}: BT ${shortOutcomeLabel(bt.outcome)} (${formatR(bt.netR)}) non preso`,
+        note:
+          (matchingMissed.notes ?? '').trim() ||
+          (matchingMissed.missedReason ?? '').trim() ||
+          (bt.notes ?? '').trim(),
+      });
       events.push({
         id: matchingMissed.id,
         date: matchingMissed.date,
@@ -860,6 +1055,21 @@ export function computeDisciplineMetrics(params: {
     if (sortedLive.length > 0) {
       behavioralMissedCount += 1;
       bumpTag('Setup BT Non Preso');
+      const btMissedImpact = roundTo(-(Number.isFinite(bt.netR) ? bt.netR : 0), 2);
+      errorLog.push({
+        id: bt.id,
+        date: bt.date,
+        entryTime: bt.entryTime ?? '',
+        category: 'backtest',
+        asset: bt.asset,
+        setup: bt.setup || bt.strategy || '',
+        kind: 'missed',
+        badgeLabel: 'Non Preso',
+        rImpact: btMissedImpact,
+        rImpactContext: btMissedImpact > 0 ? 'saved' : 'missed',
+        detailLabel: `${formatShortDate(bt.date)} ${bt.asset}: BT ${shortOutcomeLabel(bt.outcome)} (${formatR(bt.netR)}) non preso`,
+        note: (bt.notes ?? '').trim(),
+      });
       events.push({
         id: bt.id,
         date: bt.date,
@@ -883,6 +1093,21 @@ export function computeDisciplineMetrics(params: {
       const noteFlags = detectExplicitMistakeFlags(m);
       noteFlags.forEach(bumpTag);
       if (noteFlags.length > 0) noteDeviationsCount += 1;
+      const mImpact = roundTo(-(Number.isFinite(m.netR) ? m.netR : 0), 2);
+      errorLog.push({
+        id: m.id,
+        date: m.date,
+        entryTime: m.entryTime ?? '',
+        category: 'missed',
+        asset: m.asset,
+        setup: m.setup || m.strategy || '',
+        kind: 'missed',
+        badgeLabel: 'Non Preso',
+        rImpact: mImpact,
+        rImpactContext: mImpact > 0 ? 'saved' : 'missed',
+        detailLabel: `${formatShortDate(m.date)} ${m.asset}: ${shortOutcomeLabel(m.outcome)} (${formatR(m.netR)}) non preso`,
+        note: (m.notes ?? '').trim() || (m.missedReason ?? '').trim(),
+      });
       events.push({
         id: m.id,
         date: m.date,
@@ -951,6 +1176,21 @@ export function computeDisciplineMetrics(params: {
       bumpTag('Setup Saltato');
     }
 
+    const mImpact = roundTo(-(Number.isFinite(m.netR) ? m.netR : 0), 2);
+    errorLog.push({
+      id: m.id,
+      date: m.date,
+      entryTime: m.entryTime ?? '',
+      category: 'missed',
+      asset: m.asset,
+      setup: m.setup || m.strategy || '',
+      kind: 'missed',
+      badgeLabel: 'Non Preso',
+      rImpact: mImpact,
+      rImpactContext: mImpact > 0 ? 'saved' : 'missed',
+      detailLabel: `${formatShortDate(m.date)} ${m.asset}: ${shortOutcomeLabel(m.outcome)} (${formatR(m.netR)}) non preso`,
+      note: (m.notes ?? '').trim() || (m.missedReason ?? '').trim(),
+    });
     events.push({
       id: m.id,
       date: m.date,
@@ -1051,6 +1291,16 @@ export function computeDisciplineMetrics(params: {
     .sort((a, b) => b.count - a.count)
     .slice(0, 6);
 
+  const discrepancyLabels = Array.from(discrepancyLabelCounts.entries())
+    .map(([label, count]) => ({ label, count }))
+    .sort((a, b) => b.count - a.count);
+
+  const sortedErrorLog = [...errorLog].sort((a, b) => {
+    if (a.date !== b.date) return b.date.localeCompare(a.date);
+    if (a.entryTime !== b.entryTime) return b.entryTime.localeCompare(a.entryTime);
+    return b.id.localeCompare(a.id);
+  });
+
   return {
     hasData: true,
     adherenceScore,
@@ -1065,12 +1315,14 @@ export function computeDisciplineMetrics(params: {
     behavioralMissedCount,
     unplannedExtraCount,
     discrepancyCount,
+    discrepancyLabels,
     consciousSkipsExcludedCount,
     brokerVarianceCount,
     brokerVarianceNetR,
     brokerVarianceWins,
     brokerVarianceLosses,
     detectedTags,
+    errorLog: sortedErrorLog,
     lastMistake,
   };
 }
@@ -1146,7 +1398,11 @@ export function buildDisciplineCoachPrompt(input: AiCoachAnalysisInput): string 
     `- Mechanical Adherence Score: ${metrics.adherenceScore}/100 (${metrics.emoji})`,
     `- Streak Giorni Senza Human Error: ${metrics.consecutiveCleanDays} giorni su ${metrics.totalTrackedDays} attivi`,
     `- Probabilità Stimata Errore Esecutivo: ${metrics.mistakeProbabilityPct}%`,
-    `- Human Error Totali: ${metrics.unforcedErrorsCount} (Non presi non giustificati: ${metrics.behavioralMissedCount} | Trade extra fuori backtest: ${metrics.unplannedExtraCount} | Discrepanze esito/direzione: ${metrics.discrepancyCount} | Note errore esplicito: ${metrics.noteDeviationsCount} | Tag Human Error: ${metrics.explicitHumanErrorCount})`,
+    `- Human Error Totali: ${metrics.unforcedErrorsCount} (Non presi non giustificati: ${metrics.behavioralMissedCount} | Trade extra fuori backtest: ${metrics.unplannedExtraCount} | Discrepanze esito/direzione: ${metrics.discrepancyCount}${
+      metrics.discrepancyLabels.length > 0
+        ? ` [${metrics.discrepancyLabels.map((d) => `${d.count} ${d.label}`).join(', ')}]`
+        : ''
+    } | Note errore esplicito: ${metrics.noteDeviationsCount} | Tag Human Error: ${metrics.explicitHumanErrorCount})`,
     `- Broker Tick / Spread Variance (bucket separato, conformi al piano): ${metrics.brokerVarianceCount} trade | R realizzato: ${formatR(metrics.brokerVarianceNetR)} (${metrics.brokerVarianceWins} TP, ${metrics.brokerVarianceLosses} SL)`,
     `- Skip consapevoli esclusi dal calcolo: ${metrics.consciousSkipsExcludedCount}`,
     '',
