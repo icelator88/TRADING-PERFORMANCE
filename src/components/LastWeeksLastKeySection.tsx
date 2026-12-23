@@ -519,10 +519,10 @@ function PropKeyMethodCard({
               align="right"
               text={
                 lang === 'en'
-                  ? 'Turns ACTIVE when ALL Backtest assets (Titolari + Panchina) close strictly below -3.0 R across 2 consecutive Mon–Fri weeks. Also tracks individual per-asset triggers and W+1..W+4 follow-through.'
+                  ? 'Turns ACTIVE when ALL active Titolari Backtest assets close strictly below -3.0 R across 2 consecutive Mon–Fri weeks. Excludes Panchina assets.'
                   : lang === 'es'
-                    ? 'Se activa (ACTIVE) cuando TODOS los activos Backtest cierran estrictamente < -3.0 R en 2 semanas Lun–Vie consecutivas.'
-                    : 'Diventa ACTIVE quando TUTTI gli asset Backtest (Titolari + Panchina) chiudono strettamente < -3.0 R in 2 settimane Lun–Ven consecutive. Traccia anche i trigger per singolo asset e il follow-through W+1..W+4.'
+                    ? 'Se activa (ACTIVE) cuando TODOS los activos Backtest Titolari cierran estrictamente < -3.0 R en 2 semanas Lun–Vie consecutivas. Excluye Panchina.'
+                    : 'Diventa ACTIVE quando TUTTI gli asset Backtest Titolari chiudono strettamente < -3.0 R in 2 settimane Lun–Ven consecutive. Esclude gli asset in Panchina.'
               }
             />
           </div>

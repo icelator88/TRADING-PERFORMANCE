@@ -1099,6 +1099,12 @@ export function App() {
     });
   }, [backtestTrades, selectedSetup]);
 
+  const titolariBacktestTradesForLastWeeks = useMemo(() => {
+    return akinatorBacktestTrades.filter((tr) =>
+      activePortfolioAssetSet.has(tr.asset.trim().toUpperCase()),
+    );
+  }, [akinatorBacktestTrades, activePortfolioAssetSet]);
+
   const activePortfolioLiveTradesForLastWeeks = useMemo(() => {
     return accountScopedLiveTrades.filter((tr) => {
       if (isPausaLavoroTrade(tr)) return false;
@@ -1108,20 +1114,20 @@ export function App() {
         if (s !== targetLower) return false;
       }
       const assetKey = tr.asset.trim().toUpperCase();
-      if (portfolioFilterMode !== 'all' && !activePortfolioAssetSet.has(assetKey)) {
+      if (!activePortfolioAssetSet.has(assetKey)) {
         return false;
       }
       return true;
     });
-  }, [accountScopedLiveTrades, selectedSetup, portfolioFilterMode, activePortfolioAssetSet]);
+  }, [accountScopedLiveTrades, selectedSetup, activePortfolioAssetSet]);
 
   const dashboardLastWeeksAndLastKey = useMemo(
     () =>
       calculateLastWeeksAndLastKey(
-        akinatorBacktestTrades,
+        titolariBacktestTradesForLastWeeks,
         activePortfolioLiveTradesForLastWeeks,
       ),
-    [akinatorBacktestTrades, activePortfolioLiveTradesForLastWeeks],
+    [titolariBacktestTradesForLastWeeks, activePortfolioLiveTradesForLastWeeks],
   );
 
   const dashboardBacktestStats = useMemo(

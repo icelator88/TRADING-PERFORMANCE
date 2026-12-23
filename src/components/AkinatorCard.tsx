@@ -15,12 +15,14 @@ import type {
   TradeRecord,
 } from '../types/trading';
 import {
+  calculateAkinatorBacktestScan,
   calculateAkinatorFullAnalytics,
   calculateBacktestWindowKpis,
   formatDisplayDate,
   formatMonthShortLabel,
   formatR,
   roundTo,
+  summarizeFollowThrough,
 } from '../utils/calculations';
 import { InfoTooltip } from './InfoTooltip';
 
@@ -103,8 +105,8 @@ export const AkinatorCard = memo(function AkinatorCard({
 }: AkinatorCardProps) {
   // Default rolling timeframe: 3M (Oct, Nov, Dec 2026, shifting automatically)
   const [timeframe, setTimeframe] = useState<AkinatorTimeframe>('3M');
-  // Default scan scope: ALL Backtest assets (Titolari + Panchina)
-  const [scopeFilter, setScopeFilter] = useState<AkinatorScopeFilter>('all');
+  // Default scan scope: Active Titolari assets only (Panchina remains selectable for scouting)
+  const [scopeFilter, setScopeFilter] = useState<AkinatorScopeFilter>('titolari');
   // Trigger table view: full history vs selected window
   const [triggerViewMode, setTriggerViewMode] = useState<'window' | 'all'>('all');
 
@@ -119,64 +121,108 @@ export const AkinatorCard = memo(function AkinatorCard({
     [backtestTrades, titolariAssetSet, timeframe, lang],
   );
 
-  // PART 1: Primary 4-card KPI bar synced with Backtest-only trades, strategy filter (pre-applied),
-  // active assetFilter, Akinator scopeFilter (Tutti / Titolari / Panchina), and rolling timeframe (1M / 3M).
+  // Strictly active Titolari Backtest trades (excludes Panchina completely)
+  const titolariBacktestTrades = useMemo(
+    () =>
+      backtestTrades.filter(
+        (tr) =>
+          tr.category === 'backtest' &&
+          titolariAssetSet.has(tr.asset.trim().toUpperCase()),
+      ),
+    [backtestTrades, titolariAssetSet],
+  );
+
+  // PART 1: Primary 4-card KPI bar strictly aggregates active Titolari assets only,
+  // excluding Panchina assets regardless of scouting toggle selection.
   const kpiSummary = useMemo(() => {
     const windowMonthSet = new Set(analytics.windowMonthKeys);
     const normalizedAssetFilter = assetFilter.trim().toUpperCase();
     const hasAssetFilter =
       normalizedAssetFilter !== '' && normalizedAssetFilter !== 'ALL';
 
-    const scopedWindowTrades = backtestTrades.filter((tr) => {
-      if (tr.category !== 'backtest') return false;
+    const scopedWindowTrades = titolariBacktestTrades.filter((tr) => {
       if (!/^\d{4}-\d{2}-\d{2}$/.test(tr.date)) return false;
       if (!windowMonthSet.has(tr.date.slice(0, 7))) return false;
       const assetKey = tr.asset.trim().toUpperCase();
       if (hasAssetFilter && assetKey !== normalizedAssetFilter) return false;
-      const isTitolare = titolariAssetSet.has(assetKey);
-      if (scopeFilter === 'titolari' && !isTitolare) return false;
-      if (scopeFilter === 'panchina' && isTitolare) return false;
       return true;
     });
 
     return calculateBacktestWindowKpis(scopedWindowTrades);
-  }, [
-    backtestTrades,
-    analytics.windowMonthKeys,
-    assetFilter,
-    scopeFilter,
-    titolariAssetSet,
-  ]);
+  }, [titolariBacktestTrades, analytics.windowMonthKeys, assetFilter]);
 
-  const scan = analytics.portfolioScan;
+  // Simultaneous weekly drawdown scan strictly evaluates active Titolari assets
+  const scan = useMemo(
+    () => calculateAkinatorBacktestScan(titolariBacktestTrades),
+    [titolariBacktestTrades],
+  );
   const hasBacktest = analytics.allBacktestAssets.length > 0;
   const isCritical = scan.maxConsecutiveStreak >= 3;
 
   const visibleRankings = useMemo(() => {
-    const filtered = analytics.rankings.filter((row) => {
+    return analytics.rankings.filter((row) => {
       if (scopeFilter === 'titolari') return row.isTitolare;
       if (scopeFilter === 'panchina') return !row.isTitolare;
       return true;
     });
-    return filtered;
   }, [analytics.rankings, scopeFilter]);
 
-  const activeTriggers = useMemo(() => {
-    const base =
-      triggerViewMode === 'window'
-        ? analytics.triggersInWindow
-        : analytics.triggersAllHistory;
-    return base.filter((tr) => {
+  const scopedSummary = useMemo(() => {
+    let posOpp = 0;
+    let posCont = 0;
+    let negOpp = 0;
+    let negCont = 0;
+    let positiveCount = 0;
+    let negativeCount = 0;
+
+    visibleRankings.forEach((row) => {
+      posOpp += row.continuationStats.positiveOpportunities;
+      posCont += row.continuationStats.positiveContinuations;
+      negOpp += row.continuationStats.negativeOpportunities;
+      negCont += row.continuationStats.negativeContinuations;
+      if (row.regime === 'positive') positiveCount += 1;
+      else if (row.regime === 'negative') negativeCount += 1;
+    });
+
+    const matchesScope = (tr: { isTitolare: boolean }) => {
       if (scopeFilter === 'titolari') return tr.isTitolare;
       if (scopeFilter === 'panchina') return !tr.isTitolare;
       return true;
-    });
+    };
+
+    const triggersAllHistory = analytics.triggersAllHistory.filter(matchesScope);
+    const triggersInWindow = analytics.triggersInWindow.filter(matchesScope);
+
+    return {
+      positiveCount,
+      negativeCount,
+      continuationStats: {
+        positiveRatePct: posOpp > 0 ? roundTo((posCont / posOpp) * 100, 1) : null,
+        negativeRatePct: negOpp > 0 ? roundTo((negCont / negOpp) * 100, 1) : null,
+      },
+      triggersInWindow,
+      triggersAllHistory,
+      followThroughByRegime: {
+        positive: summarizeFollowThrough(
+          triggersAllHistory.filter((t) => t.regimeAtTrigger === 'positive'),
+        ),
+        negative: summarizeFollowThrough(
+          triggersAllHistory.filter((t) => t.regimeAtTrigger === 'negative'),
+        ),
+        all: summarizeFollowThrough(triggersAllHistory),
+      },
+    };
   }, [
-    triggerViewMode,
-    analytics.triggersInWindow,
-    analytics.triggersAllHistory,
+    visibleRankings,
     scopeFilter,
+    analytics.triggersAllHistory,
+    analytics.triggersInWindow,
   ]);
+
+  const activeTriggers =
+    triggerViewMode === 'window'
+      ? scopedSummary.triggersInWindow
+      : scopedSummary.triggersAllHistory;
 
   const {
     streakLengthByWeekKey,
@@ -285,7 +331,7 @@ export const AkinatorCard = memo(function AkinatorCard({
             </span>
           </div>
           <span className="font-mono text-[11px] text-slate-400 tabular-nums">
-            {timeframe} ({analytics.windowMonthLabels.join(' · ')}) · {scopeLabel}
+            {timeframe} ({analytics.windowMonthLabels.join(' · ')}) · Titolari ({analytics.titolariCount})
             {activeAssetLabel ? ` · ${activeAssetLabel}` : ''} · n={kpiSummary.tradeCount}
           </span>
         </div>
@@ -435,7 +481,7 @@ export const AkinatorCard = memo(function AkinatorCard({
         aria-label={t.akinator.title}
         className="rounded-lg border border-amber-500/45 bg-[#121721] p-6 shadow-sm"
       >
-        {/* Header with Rolling 1M/3M Timeframe & Scope Toggle (Default: Tutti) */}
+        {/* Header with Rolling 1M/3M Timeframe & Scope Toggle (Default: Titolari) */}
         <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[#1E2634] pb-4">
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
@@ -449,19 +495,31 @@ export const AkinatorCard = memo(function AkinatorCard({
                 align="left"
                 text={
                   isEn
-                    ? 'Strictly scans ALL Backtest assets (Titolari and Panchina), excluding Real Journal entries. A single negative month is a physiological drawdown (1/2 mo); AVOID / Bench triggers strictly after 2 consecutive negative calendar months.'
+                    ? 'Defaults to active Titolari Backtest assets (excluding Panchina and Real Journal). Use Tutti / Panchina toggles to scout benched assets in the ranking table. AVOID / Bench triggers strictly after 2 consecutive negative calendar months.'
                     : isEs
-                      ? 'Escanea TODOS los activos Backtest (Titolari y Panchina), excluyendo Journal Reale. Un solo mes negativo es un drawdown fisiológico (1/2 meses); EVITAR se activa solo tras 2 meses negativos consecutivos.'
-                      : 'Scansiona TUTTI gli asset del Backtest (Titolari e Panchina), escludendo al 100% il Journal Reale. Un singolo mese negativo è drawdown fisiologico (1/2 mesi); EVITA / Panchina scatta solo dopo 2 mesi negativi consecutivi.'
+                      ? 'Por defecto evalúa solo los activos Backtest Titolari (excluyendo Panchina y Journal Reale). Usa los filtros Tutti / Panchina para revisar el banquillo. EVITAR se activa solo tras 2 meses negativos consecutivos.'
+                      : 'Di default valuta solo gli asset Backtest Titolari (escludendo Panchina e Journal Reale). Usa i pulsanti Tutti / Panchina per monitorare la panchina in classifica. EVITA / Panchina scatta solo dopo 2 mesi negativi consecutivi.'
                 }
               />
             </div>
           <p className="mt-1 text-xs text-slate-400">
-            {isEn
-              ? `All-asset Backtest scan (Titolari + Panchina) · Rolling window: ${analytics.windowMonthLabels.join(' · ')}`
-              : isEs
-                ? `Escaneo completo Backtest (Titolari + Panchina) · Ventana: ${analytics.windowMonthLabels.join(' · ')}`
-                : `Scansione completa Backtest (Titolari + Panchina) · Finestra mobile: ${analytics.windowMonthLabels.join(' · ')}`}
+            {scopeFilter === 'titolari'
+              ? isEn
+                ? `Titolari Backtest scan (${analytics.titolariCount} active assets · Panchina excluded) · Rolling window: ${analytics.windowMonthLabels.join(' · ')}`
+                : isEs
+                  ? `Escaneo Backtest Titolari (${analytics.titolariCount} activos) · Ventana: ${analytics.windowMonthLabels.join(' · ')}`
+                  : `Scansione Backtest Titolari (${analytics.titolariCount} asset attivi · Panchina esclusa) · Finestra mobile: ${analytics.windowMonthLabels.join(' · ')}`
+              : scopeFilter === 'panchina'
+                ? isEn
+                  ? `Panchina scouting scan (${analytics.panchinaCount} benched assets) · Rolling window: ${analytics.windowMonthLabels.join(' · ')}`
+                  : isEs
+                    ? `Escaneo Panchina (${analytics.panchinaCount} activos en banquillo) · Ventana: ${analytics.windowMonthLabels.join(' · ')}`
+                    : `Scansione scouting Panchina (${analytics.panchinaCount} asset in panchina) · Finestra mobile: ${analytics.windowMonthLabels.join(' · ')}`
+                : isEn
+                  ? `All-asset Backtest scan (${scopeLabel}) · Rolling window: ${analytics.windowMonthLabels.join(' · ')}`
+                  : isEs
+                    ? `Escaneo completo Backtest (Titolari + Panchina) · Ventana: ${analytics.windowMonthLabels.join(' · ')}`
+                    : `Scansione completa Backtest (Titolari + Panchina) · Finestra mobile: ${analytics.windowMonthLabels.join(' · ')}`}
           </p>
         </div>
 
@@ -551,19 +609,23 @@ export const AkinatorCard = memo(function AkinatorCard({
               </div>
               <div className="mt-1.5 flex items-baseline gap-2 font-mono tabular-nums">
                 <span className="text-2xl font-bold text-slate-100">
-                  {analytics.allBacktestAssets.length}
+                  {visibleRankings.length}
                 </span>
                 <span className="text-[11px] text-slate-400">
-                  {analytics.titolariCount} Tit. · {analytics.panchinaCount} Pan.
+                  {scopeFilter === 'titolari'
+                    ? `${analytics.titolariCount} Tit. · ${analytics.panchinaCount} Pan. escl.`
+                    : scopeFilter === 'panchina'
+                      ? `${analytics.panchinaCount} Pan.`
+                      : `${analytics.titolariCount} Tit. · ${analytics.panchinaCount} Pan.`}
                 </span>
               </div>
               <div className="mt-1.5 font-mono text-[11px] text-slate-400 tabular-nums">
                 <span className="text-emerald-400">
-                  +→+: {formatRate(analytics.globalContinuationStats.positiveRatePct)}
+                  +→+: {formatRate(scopedSummary.continuationStats.positiveRatePct)}
                 </span>{' '}
                 ·{' '}
                 <span className="text-rose-400">
-                  -→-: {formatRate(analytics.globalContinuationStats.negativeRatePct)}
+                  -→-: {formatRate(scopedSummary.continuationStats.negativeRatePct)}
                 </span>
               </div>
             </div>
@@ -575,7 +637,7 @@ export const AkinatorCard = memo(function AkinatorCard({
               </div>
               <div className="mt-1.5 flex items-baseline gap-2 font-mono tabular-nums">
                 <span className="text-2xl font-bold text-emerald-400">
-                  {analytics.positiveCount}
+                  {scopedSummary.positiveCount}
                 </span>
                 <span className="text-[11px] text-slate-400">
                   {isEn ? 'assets' : 'asset'} ({timeframe})
@@ -602,7 +664,7 @@ export const AkinatorCard = memo(function AkinatorCard({
               </div>
               <div className="mt-1.5 flex items-baseline gap-2 font-mono tabular-nums">
                 <span className="text-2xl font-bold text-rose-400">
-                  {analytics.negativeCount}
+                  {scopedSummary.negativeCount}
                 </span>
                 <span className="text-[11px] text-slate-400">
                   {isEn ? 'assets (2 red mo.)' : 'asset (2 mesi −)'}
@@ -637,15 +699,15 @@ export const AkinatorCard = memo(function AkinatorCard({
               <div className="mt-1.5 flex items-baseline gap-2 font-mono tabular-nums">
                 <span
                   className={`text-2xl font-bold ${
-                    analytics.triggersInWindow.length > 0
+                    scopedSummary.triggersInWindow.length > 0
                       ? 'text-amber-300'
                       : 'text-slate-100'
                   }`}
                 >
-                  {analytics.triggersInWindow.length}
+                  {scopedSummary.triggersInWindow.length}
                 </span>
                 <span className="text-[11px] text-slate-400">
-                  {timeframe} · {analytics.triggersAllHistory.length}{' '}
+                  {timeframe} · {scopedSummary.triggersAllHistory.length}{' '}
                   {isEn ? 'total' : 'storico'}
                 </span>
               </div>
@@ -653,13 +715,13 @@ export const AkinatorCard = memo(function AkinatorCard({
                 {isEn ? 'Avg W+1..W+4:' : 'Media W+1..W+4:'}{' '}
                 <span
                   className={
-                    analytics.followThroughByRegime.all.avgTotal4WR !== null
-                      ? rColorClass(analytics.followThroughByRegime.all.avgTotal4WR)
+                    scopedSummary.followThroughByRegime.all.avgTotal4WR !== null
+                      ? rColorClass(scopedSummary.followThroughByRegime.all.avgTotal4WR)
                       : 'text-slate-400'
                   }
                 >
-                  {analytics.followThroughByRegime.all.avgTotal4WR !== null
-                    ? formatR(analytics.followThroughByRegime.all.avgTotal4WR)
+                  {scopedSummary.followThroughByRegime.all.avgTotal4WR !== null
+                    ? formatR(scopedSummary.followThroughByRegime.all.avgTotal4WR)
                     : '—'}
                 </span>
               </div>
@@ -1032,7 +1094,7 @@ export const AkinatorCard = memo(function AkinatorCard({
                       : 'text-slate-400 hover:text-slate-100'
                   }`}
                 >
-                  {timeframe} ({analytics.triggersInWindow.length})
+                  {timeframe} ({scopedSummary.triggersInWindow.length})
                 </button>
                 <button
                   type="button"
@@ -1044,7 +1106,7 @@ export const AkinatorCard = memo(function AkinatorCard({
                   }`}
                 >
                   {isEn ? 'Full History' : 'Storico Completo'} (
-                  {analytics.triggersAllHistory.length})
+                  {scopedSummary.triggersAllHistory.length})
                 </button>
               </div>
             </div>
@@ -1060,7 +1122,7 @@ export const AkinatorCard = memo(function AkinatorCard({
                       : 'Post-Trigger in Regime Positivo',
                     border: 'border-emerald-500/35',
                     accent: 'text-emerald-400',
-                    data: analytics.followThroughByRegime.positive,
+                    data: scopedSummary.followThroughByRegime.positive,
                   },
                   {
                     key: 'negative',
@@ -1069,7 +1131,7 @@ export const AkinatorCard = memo(function AkinatorCard({
                       : 'Post-Trigger in Regime Negativo',
                     border: 'border-rose-500/35',
                     accent: 'text-rose-400',
-                    data: analytics.followThroughByRegime.negative,
+                    data: scopedSummary.followThroughByRegime.negative,
                   },
                   {
                     key: 'all',
@@ -1078,7 +1140,7 @@ export const AkinatorCard = memo(function AkinatorCard({
                       : 'Tutti i Trigger Storici',
                     border: 'border-[#1E2634]',
                     accent: 'text-amber-300',
-                    data: analytics.followThroughByRegime.all,
+                    data: scopedSummary.followThroughByRegime.all,
                   },
                 ] as const
               ).map((item) => (
@@ -1255,8 +1317,8 @@ export const AkinatorCard = memo(function AkinatorCard({
               <div className="flex items-center gap-2">
                 <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-300">
                   {isEn
-                    ? 'Simultaneous All-Asset Drawdown Scan (Mon–Fri, Every Asset < -3.0 R)'
-                    : 'Scansione Simultanea Tutti gli Asset (Lun–Ven, Ogni Asset < -3.0 R)'}
+                    ? 'Simultaneous Titolari Drawdown Scan (Mon–Fri, Every Active Asset < -3.0 R)'
+                    : 'Scansione Simultanea Titolari (Lun–Ven, Ogni Asset Attivo < -3.0 R)'}
                 </h3>
                 <span className="font-mono text-[11px] text-slate-500 tabular-nums">
                   {scan.totalWeeksScanned} {t.akinator.weeksPlural} · Max{' '}

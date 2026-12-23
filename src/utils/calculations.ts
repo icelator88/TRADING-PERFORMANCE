@@ -1101,7 +1101,7 @@ function computeRegimeAtTrigger(
   return { regime: 'neutral', priorMonthR: p1R };
 }
 
-function summarizeFollowThrough(
+export function summarizeFollowThrough(
   triggers: AssetPropKeyTrigger[],
 ): AkinatorRegimeFollowThroughSummary {
   const observed = triggers.filter((t) => t.followThroughWeeksObserved > 0);
