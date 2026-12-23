@@ -851,7 +851,55 @@ export const AkinatorCard = memo(function AkinatorCard({
                       {isEn ? 'Opportunity / Regime' : 'Stato / Opportunità'}
                     </th>
                     <th className="px-3 py-2.5 text-right font-medium whitespace-nowrap">
-                      {isEn ? 'Cont. Rate' : 'Continuità'}
+                      <span className="inline-flex items-center justify-end gap-1">
+                        <span>{isEn ? 'Cont. Rate' : 'Continuità'}</span>
+                        <InfoTooltip
+                          align="right"
+                          widthClass="w-72"
+                          label={
+                            isEn
+                              ? 'Monthly continuation rate explanation'
+                              : isEs
+                                ? 'Explicación de continuidad mensual'
+                                : 'Spiegazione Continuità Mensile (Persistenza)'
+                          }
+                          content={
+                            <div className="space-y-2 whitespace-normal">
+                              <div className="font-semibold text-slate-100">
+                                {isEn
+                                  ? 'Monthly Continuation (Persistence)'
+                                  : isEs
+                                    ? 'Continuidad Mensual (Persistencia)'
+                                    : 'Continuità Mensile (Persistenza)'}
+                              </div>
+                              <div className="space-y-1.5 text-[11px] leading-snug text-slate-300">
+                                <div>
+                                  <span className="font-mono font-semibold text-emerald-400">
+                                    +68% (15/22)
+                                  </span>
+                                  :{' '}
+                                  {isEn
+                                    ? 'Percentage of times a positive month is followed by another positive month (e.g. 15 out of 22 positive months).'
+                                    : isEs
+                                      ? 'Porcentaje de veces que un mes positivo va seguido de otro mes positivo (ej. 15 de 22 meses positivos).'
+                                      : 'Percentuale di volte in cui un mese positivo è seguito da un altro mese positivo (es. 15 volte su 22 mesi positivi).'}
+                                </div>
+                                <div>
+                                  <span className="font-mono font-semibold text-rose-400">
+                                    -33% (4/12)
+                                  </span>
+                                  :{' '}
+                                  {isEn
+                                    ? 'Percentage of times a negative month is followed by another negative month (e.g. 4 out of 12 negative months).'
+                                    : isEs
+                                      ? 'Porcentaje de veces que un mes negativo va seguido de otro mes negativo (ej. 4 de 12 meses negativos).'
+                                      : 'Percentuale di volte in cui un mese negativo è seguito da un altro mese negativo (es. 4 volte su 12 mesi negativi).'}
+                                </div>
+                              </div>
+                            </div>
+                          }
+                        />
+                      </span>
                     </th>
                     <th className="px-3 py-2.5 text-center font-medium whitespace-nowrap">
                       Trigger PK
