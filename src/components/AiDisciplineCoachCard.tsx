@@ -186,12 +186,53 @@ export const AiDisciplineCoachCard = memo(function AiDisciplineCoachCard({
 
     const labels = labelsByLang[lang] ?? labelsByLang.it;
 
+    const formatBadgeImpact = (
+      kind: DisciplineErrorEntry['kind'],
+      rTotal: number,
+    ): string => {
+      if (rTotal === 0) return '0.00 R';
+      const absStr = Math.abs(rTotal).toFixed(2);
+      const posStr = `+${rTotal.toFixed(2)}`;
+
+      if (lang === 'en') {
+        if (rTotal > 0) {
+          return kind === 'extra'
+            ? `${posStr} R gained`
+            : `${posStr} R saved`;
+        }
+        return kind === 'missed'
+          ? `${absStr} R missed`
+          : `${absStr} R lost`;
+      }
+
+      if (lang === 'es') {
+        if (rTotal > 0) {
+          return kind === 'extra'
+            ? `${posStr} R ganados`
+            : `${posStr} R ahorrados`;
+        }
+        return kind === 'missed'
+          ? `${absStr} R perdidos`
+          : `${absStr} R perdido`;
+      }
+
+      if (rTotal > 0) {
+        return kind === 'extra'
+          ? `${posStr} R guadagnati`
+          : `${posStr} R risparmiati`;
+      }
+      if (kind === 'missed') {
+        return `${absStr} R mancati`;
+      }
+      return Math.abs(rTotal) > 1 ? `${absStr} R persi` : `${absStr} R perso`;
+    };
+
     return order
       .map((kind) => groups.get(kind))
       .filter((g): g is ErrorBreakdownBadge => Boolean(g && g.count > 0))
       .map((g) => ({
         ...g,
-        label: `${g.count} ${labels[g.kind]} (${formatR(g.rTotal)})`,
+        label: `${g.count} ${labels[g.kind]} (${formatBadgeImpact(g.kind, g.rTotal)})`,
       }));
   }, [metrics.errorLog, lang]);
 
@@ -483,12 +524,23 @@ export const AiDisciplineCoachCard = memo(function AiDisciplineCoachCard({
                 </div>
               )}
             </div>
-            <div className="text-left font-mono tabular-nums whitespace-nowrap shrink-0 sm:text-right">
+            <div className="min-w-0 text-left font-mono tabular-nums sm:max-w-[58%] sm:text-right">
               <div className="font-bold text-rose-300">
-                {metrics.unforcedErrorsCount} trade
+                {metrics.unforcedErrorsCount}{' '}
+                {lang === 'en'
+                  ? metrics.unforcedErrorsCount === 1
+                    ? 'error detected'
+                    : 'errors detected'
+                  : lang === 'es'
+                    ? metrics.unforcedErrorsCount === 1
+                      ? 'error detectado'
+                      : 'errores detectados'
+                    : metrics.unforcedErrorsCount === 1
+                      ? 'errore rilevato'
+                      : 'errori rilevati'}
               </div>
               <div
-                className={`mt-0.5 text-[11px] font-semibold ${
+                className={`mt-0.5 text-[11px] font-semibold leading-snug ${
                   humanErrorSummary.netR > 0
                     ? 'text-emerald-400'
                     : humanErrorSummary.netR < 0
@@ -496,35 +548,50 @@ export const AiDisciplineCoachCard = memo(function AiDisciplineCoachCard({
                       : 'text-slate-400'
                 }`}
               >
-                {formatR(humanErrorSummary.netR)}{' '}
-                {lang === 'en' ? 'net' : lang === 'es' ? 'neto' : 'netto'}
+                {humanErrorSummary.netR < 0
+                  ? lang === 'en'
+                    ? `${humanErrorSummary.netR.toFixed(2)} R impact (without errors: +${Math.abs(humanErrorSummary.netR).toFixed(2)} R more)`
+                    : lang === 'es'
+                      ? `${humanErrorSummary.netR.toFixed(2)} R de impacto (sin errores: +${Math.abs(humanErrorSummary.netR).toFixed(2)} R más)`
+                      : `${humanErrorSummary.netR.toFixed(2)} R di impatto (senza errori: +${Math.abs(humanErrorSummary.netR).toFixed(2)} R in più)`
+                  : humanErrorSummary.netR > 0
+                    ? lang === 'en'
+                      ? `+${humanErrorSummary.netR.toFixed(2)} R saved by oversight`
+                      : lang === 'es'
+                        ? `+${humanErrorSummary.netR.toFixed(2)} R ahorrados por descuido`
+                        : `+${humanErrorSummary.netR.toFixed(2)} R risparmiati per svista`
+                    : lang === 'en'
+                      ? '0.00 R net impact'
+                      : lang === 'es'
+                        ? '0.00 R de impacto neto'
+                        : '0.00 R di impatto netto'}
               </div>
               {metrics.errorLog.length > 0 &&
               (humanErrorSummary.negativeR < 0 ||
                 humanErrorSummary.positiveR > 0) ? (
-                <div className="mt-0.5 text-[10px] text-slate-400">
+                <div className="mt-0.5 text-[10px] leading-snug text-slate-400">
                   {humanErrorSummary.negativeR < 0 ? (
                     <span className="text-rose-300/90">
-                      {formatR(humanErrorSummary.negativeR)}{' '}
+                      {Math.abs(humanErrorSummary.negativeR).toFixed(2)} R{' '}
                       {lang === 'en'
-                        ? 'missed'
+                        ? 'missed profits'
                         : lang === 'es'
-                          ? 'perdidos'
-                          : 'mancati'}
+                          ? 'de beneficios perdidos'
+                          : 'di profitti mancati'}
                     </span>
                   ) : null}
                   {humanErrorSummary.negativeR < 0 &&
                   humanErrorSummary.positiveR > 0 ? (
-                    <span className="mx-1 text-slate-600">|</span>
+                    <span className="mx-1 text-slate-500">&bull;</span>
                   ) : null}
                   {humanErrorSummary.positiveR > 0 ? (
                     <span className="text-emerald-300/90">
-                      {formatR(humanErrorSummary.positiveR)}{' '}
+                      {humanErrorSummary.positiveR.toFixed(2)} R{' '}
                       {lang === 'en'
-                        ? 'saved'
+                        ? 'stops avoided by oversight'
                         : lang === 'es'
-                          ? 'ahorrados'
-                          : 'risparmiati'}
+                          ? 'de stops evitados por descuido'
+                          : 'di stop evitati per svista'}
                     </span>
                   ) : null}
                 </div>
