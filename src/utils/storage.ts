@@ -36,6 +36,7 @@ export const KEYS = {
   ACCOUNT_CUTOFF_TIMESTAMP: 'diariotrade_account_cutoff_v1',
   PROJECTION_SETTINGS: 'diariotrade_projection_settings_v1',
   GOOGLE_SHEET_ACCOUNT_PAIRINGS: 'diariotrade_gsheets_accounts_v1',
+  BACKTEST_HIGHLIGHT_FROM_DATE: 'diariotrade_bt_highlight_from_date_v1',
 } as const;
 
 interface DiscoveredStorage {
@@ -632,3 +633,40 @@ export function saveProjectionSettings(settings: ProjectionSettings): void {
   }
 }
 
+export interface BacktestHighlightConfig {
+  enabled: boolean;
+  date: string;
+}
+
+export function loadBacktestHighlightConfig(): BacktestHighlightConfig {
+  try {
+    const raw = localStorage.getItem(KEYS.BACKTEST_HIGHLIGHT_FROM_DATE);
+    if (!raw) return { enabled: false, date: '' };
+    const parsed = JSON.parse(raw) as Partial<BacktestHighlightConfig> | null;
+    if (!parsed || typeof parsed !== 'object') {
+      return { enabled: false, date: '' };
+    }
+    const dateStr = typeof parsed.date === 'string' ? parsed.date.trim() : '';
+    const isIso = /^\d{4}-\d{2}-\d{2}$/.test(dateStr);
+    return {
+      enabled: Boolean(parsed.enabled),
+      date: isIso ? dateStr : '',
+    };
+  } catch {
+    return { enabled: false, date: '' };
+  }
+}
+
+export function saveBacktestHighlightConfig(config: BacktestHighlightConfig): void {
+  try {
+    localStorage.setItem(
+      KEYS.BACKTEST_HIGHLIGHT_FROM_DATE,
+      JSON.stringify({
+        enabled: Boolean(config.enabled),
+        date: typeof config.date === 'string' ? config.date.trim() : '',
+      }),
+    );
+  } catch {
+    // ignore
+  }
+}

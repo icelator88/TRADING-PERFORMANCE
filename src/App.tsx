@@ -138,11 +138,13 @@ import {
   deleteGoogleSheetAccountPairing,
   loadAccountCutoffTimestampPreference,
   loadActivePortfolioAssetsPreference,
+  loadBacktestHighlightConfig,
   loadGoogleSheetAccountPairings,
   loadLanguagePreference,
   loadSelectedAccountIdPreference,
   saveAccountCutoffTimestampPreference,
   saveActivePortfolioAssetsPreference,
+  saveBacktestHighlightConfig,
   saveGoogleSheetAccountPairing,
   saveLanguagePreference,
   saveSelectedAccountIdPreference,
@@ -195,6 +197,19 @@ export function App() {
   const [btCompareMode, setBtCompareMode] = useState<BacktestCompareMode>('auto');
   const [btCompareFrom, setBtCompareFrom] = useState<string>('');
   const [btCompareTo, setBtCompareTo] = useState<string>('');
+  const [btHighlightFromEnabled, setBtHighlightFromEnabled] = useState<boolean>(
+    () => loadBacktestHighlightConfig().enabled,
+  );
+  const [btHighlightFromDate, setBtHighlightFromDate] = useState<string>(
+    () => loadBacktestHighlightConfig().date,
+  );
+
+  useEffect(() => {
+    saveBacktestHighlightConfig({
+      enabled: btHighlightFromEnabled,
+      date: btHighlightFromDate,
+    });
+  }, [btHighlightFromEnabled, btHighlightFromDate]);
 
   // Modals
   const [tradeModalOpen, setTradeModalOpen] = useState(false);
@@ -2877,6 +2892,22 @@ export function App() {
     backtestTrades,
   ]);
 
+  const btActiveHighlightFromDate =
+    btHighlightFromEnabled && isValidIsoDate(btHighlightFromDate)
+      ? btHighlightFromDate
+      : null;
+
+  const btHighlightedFromDateCount = useMemo(() => {
+    if (!btActiveHighlightFromDate) return 0;
+    return backtestTableTrades.reduce(
+      (count, tr) =>
+        isValidIsoDate(tr.date) && tr.date >= btActiveHighlightFromDate
+          ? count + 1
+          : count,
+      0,
+    );
+  }, [backtestTableTrades, btActiveHighlightFromDate]);
+
   const liveTableTrades = useMemo(() => {
     const base = applySearchAndSubFilters(dashboardPortfolioLive, 'live');
     if (focusedMistakeFilter?.category !== 'live') return base;
@@ -5025,6 +5056,13 @@ export function App() {
               compareRange={btCompareRange}
               compareWeeks={btCompareWeeks}
               datasetMaxDate={btDatasetMaxDate}
+              highlightFromEnabled={btHighlightFromEnabled}
+              onToggleHighlightFrom={() =>
+                setBtHighlightFromEnabled((prev) => !prev)
+              }
+              highlightFromDate={btHighlightFromDate}
+              onHighlightFromDateChange={setBtHighlightFromDate}
+              highlightedCount={btHighlightedFromDateCount}
             />
 
             {btCompareReady && btPrimaryRange.isValid && btCompareRange ? (
@@ -5561,6 +5599,7 @@ export function App() {
                   ? focusedMistakeFilter.date
                   : null
               }
+              highlightFromDate={btActiveHighlightFromDate}
               onAddFirst={handleAddFirstBacktest}
               onEdit={handleEditTrade}
               onDelete={handleDeleteTrade}

@@ -33,6 +33,7 @@ interface TradeTableProps {
   outperformanceMap?: Map<string, LiveOutperformanceInfo>;
   highlightedTradeIds?: string[];
   highlightDate?: string | null;
+  highlightFromDate?: string | null;
   accountUpdatingId?: string | null;
   executionClassificationUpdatingId?: string | null;
   onAddFirst: () => void;
@@ -74,6 +75,7 @@ export const TradeTable = memo(function TradeTable({
   outperformanceMap,
   highlightedTradeIds,
   highlightDate,
+  highlightFromDate = null,
   accountUpdatingId = null,
   executionClassificationUpdatingId = null,
   onAddFirst,
@@ -407,6 +409,13 @@ export const TradeTable = memo(function TradeTable({
                 highlightedSet.has(trade.id) ||
                 (highlightedSet.size === 0 &&
                   Boolean(highlightDate && trade.date === highlightDate));
+              const isFromDateHighlighted =
+                !isHighlighted &&
+                Boolean(
+                  highlightFromDate &&
+                    /^\d{4}-\d{2}-\d{2}$/.test(trade.date) &&
+                    trade.date >= highlightFromDate,
+                );
 
               const outperformanceInfo =
                 category === 'live' ? outperformanceMap?.get(trade.id) : undefined;
@@ -433,10 +442,13 @@ export const TradeTable = memo(function TradeTable({
                 <tr
                   key={trade.id}
                   data-highlighted-mistake={isHighlighted ? 'true' : undefined}
+                  data-highlighted-from-date={isFromDateHighlighted ? 'true' : undefined}
                   className={
                     isHighlighted
                       ? 'h-11 border-b border-rose-500/40 bg-rose-500/15 ring-1 ring-inset ring-rose-400/60 transition-colors hover:bg-rose-500/20'
-                      : 'h-11 border-b border-[#1E2634] transition-colors hover:bg-[#171E2B]'
+                      : isFromDateHighlighted
+                        ? 'h-11 border-b border-emerald-500/25 bg-emerald-500/[0.07] shadow-[inset_3px_0_0_#10b981] transition-colors hover:bg-emerald-500/[0.12]'
+                        : 'h-11 border-b border-[#1E2634] transition-colors hover:bg-[#171E2B]'
                   }
                 >
                   <td className="px-3.5 py-2 font-mono text-slate-200 tabular-nums whitespace-nowrap">
@@ -456,6 +468,11 @@ export const TradeTable = memo(function TradeTable({
                       {isHighlighted ? (
                         <span className="rounded bg-rose-500/25 px-1.5 py-0.5 text-[10px] font-semibold text-rose-200 ring-1 ring-rose-400/40">
                           Errore
+                        </span>
+                      ) : null}
+                      {isFromDateHighlighted ? (
+                        <span className="rounded border border-emerald-400/40 bg-emerald-500/15 px-1.5 py-0.5 font-sans text-[10px] font-semibold text-emerald-300 whitespace-nowrap">
+                          Live 100k
                         </span>
                       ) : null}
                     </span>

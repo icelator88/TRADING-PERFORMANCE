@@ -1,5 +1,5 @@
 import { memo } from 'react';
-import { Calendar, GitCompareArrows } from 'lucide-react';
+import { Calendar, GitCompareArrows, Highlighter } from 'lucide-react';
 import type { Language } from '../types/trading';
 import { InfoTooltip } from './InfoTooltip';
 
@@ -307,6 +307,11 @@ interface BacktestDateRangeBarProps {
   compareRange: ResolvedDateRange | null;
   compareWeeks: number;
   datasetMaxDate: string | null;
+  highlightFromEnabled: boolean;
+  onToggleHighlightFrom: () => void;
+  highlightFromDate: string;
+  onHighlightFromDateChange: (val: string) => void;
+  highlightedCount?: number;
 }
 
 export const BacktestDateRangeBar = memo(function BacktestDateRangeBar({
@@ -330,6 +335,11 @@ export const BacktestDateRangeBar = memo(function BacktestDateRangeBar({
   compareRange,
   compareWeeks,
   datasetMaxDate,
+  highlightFromEnabled,
+  onToggleHighlightFrom,
+  highlightFromDate,
+  onHighlightFromDateChange,
+  highlightedCount = 0,
 }: BacktestDateRangeBarProps) {
   const isEn = lang === 'en';
   const isEs = lang === 'es';
@@ -416,6 +426,75 @@ export const BacktestDateRangeBar = memo(function BacktestDateRangeBar({
               ? ` · ${primaryWeeks} ${isEn ? 'wks' : isEs ? 'sem.' : 'sett.'}`
               : ''}
           </span>
+
+          <span
+            aria-hidden="true"
+            className="hidden h-5 w-px bg-[#263042] sm:inline-block"
+          />
+
+          <div
+            className={`inline-flex flex-wrap items-center gap-1.5 rounded-md border p-0.5 transition-colors ${
+              highlightFromEnabled && isValidIsoDate(highlightFromDate)
+                ? 'border-emerald-500/45 bg-emerald-500/10'
+                : 'border-[#263042] bg-[#0B0E14]'
+            }`}
+          >
+            <button
+              type="button"
+              aria-pressed={highlightFromEnabled}
+              onClick={onToggleHighlightFrom}
+              title={
+                isEn
+                  ? 'Highlight all Backtest trades on or after the selected date without filtering them out'
+                  : isEs
+                    ? 'Resalta todas las operaciones Backtest desde la fecha seleccionada sin filtrarlas'
+                    : 'Evidenzia visivamente tutti i trade Backtest dalla data selezionata in poi senza escluderli da metriche o tabella'
+              }
+              className={`inline-flex items-center gap-1.5 rounded px-2 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                highlightFromEnabled
+                  ? 'bg-emerald-500 text-slate-950 shadow-xs'
+                  : 'text-slate-300 hover:text-emerald-200'
+              }`}
+            >
+              <Highlighter className="h-3 w-3" />
+              <span>
+                {isEn
+                  ? 'Highlight From Date'
+                  : isEs
+                    ? 'Resaltar desde Fecha'
+                    : 'Evidenzia da Data'}
+              </span>
+            </button>
+
+            <input
+              type="date"
+              aria-label={
+                isEn
+                  ? 'Highlight start date'
+                  : isEs
+                    ? 'Fecha inicial a resaltar'
+                    : 'Data inizio evidenziazione'
+              }
+              value={highlightFromDate}
+              onChange={(e) => onHighlightFromDateChange(e.target.value)}
+              className="rounded border border-[#263042] bg-[#121721] px-2 py-0.5 font-mono text-[11px] text-slate-100 [color-scheme:dark] focus:border-emerald-500 focus:outline-none"
+            />
+
+            {highlightFromEnabled && isValidIsoDate(highlightFromDate) ? (
+              <span
+                className="rounded border border-emerald-400/40 bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-300 tabular-nums whitespace-nowrap"
+                title={
+                  isEn
+                    ? `${highlightedCount} trades highlighted from ${highlightFromDate}`
+                    : isEs
+                      ? `${highlightedCount} operaciones resaltadas desde ${highlightFromDate}`
+                      : `${highlightedCount} trade evidenziati dal ${highlightFromDate}`
+                }
+              >
+                Live 100k · {highlightedCount}
+              </span>
+            ) : null}
+          </div>
         </div>
 
         <div className="flex items-center gap-2">
